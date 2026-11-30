@@ -9,16 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/containerenv"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/guestos"
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/hostimage"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
-	"github.com/sylvinus/agent-vm/internal/usererror"
-	"github.com/sylvinus/agent-vm/internal/vmname"
 	"io"
 	"io/fs"
 	"log"
@@ -55,11 +56,11 @@ type Server struct {
 	desktopAction                                    func(context.Context, string, claudeAccount, string) error
 	desktopViews                                     displayViewDemand
 	desktopDisplayUpdate                             func(bool) error
+	mobileDesktopGuestFiles                          func(context.Context, string, string, io.Reader, string) (map[string]any, error)
 	browserViews                                     displayViewDemand
 	desktopStatus                                    desktopStatusCache
 	agentNativeQueue                                 agentNativeQueue
-	clipboardFiles                                   map[string]clipboardFileSelection
-	clipboardRelease                                 func([]string)
+	clipboardSelections                              clipboardSelections
 	clipboardCancel                                  context.CancelFunc
 	clipboardDone                                    chan struct{}
 	clipboardDesktop                                 string
@@ -80,18 +81,15 @@ type Server struct {
 	closing                                          bool
 	shutdown                                         func()
 	claudeAccounts                                   claudeAccountManager
-	tokenUsage                                       tokenUsageManager
+	tokenUsage                                       tokenUsageService
 	accountNetworks                                  accountNetworks
-	favoritesMu                                      sync.Mutex
+	favoriteStore                                    favoriteStore
 	diagnosticMu                                     sync.Mutex
-	diagnosticRateMu                                 sync.Mutex
-	diagnosticWindow                                 time.Time
-	diagnosticCount                                  int
+	diagnosticReports                                eventBudget
 	guestThemeMu                                     sync.Mutex
-	tickets                                          map[string]time.Time
-	remoteDesktopTickets                             map[string]bool
+	tickets                                          sessionTickets
 	browserControl                                   *browserClient
-	controlSession                                   guestSession
+	guestLink                                        guestLink
 	op                                               sync.Mutex
 	profile, configPath, exe, origin, token, session string
 	mu                                               sync.Mutex
@@ -133,10 +131,11 @@ type Server struct {
 	clientBridge                                     serverClientPluginBridge
 	// pluginSettingsMu serializes reading and writing plugin-settings.json.
 	pluginSettingsMu sync.Mutex
-	// defaultPluginsMu serializes reading and writing default-plugins.json.
-	defaultPluginsMu sync.Mutex
+	defaultPlugins   defaultPlugins
 	// draftStoreOverride stands in for the guest extension-submissions folder in tests.
 	draftStoreOverride string
+	// safetyProbeControl stands in for the guest safety probe's SSH command in tests.
+	safetyProbeControl func(context.Context, string) ([]byte, error)
 	// tailnetTool stands in for the running Tailscale plugin in tests.
 	tailnetTool             func(context.Context, string, json.RawMessage) (*mcp.CallToolResult, error)
 	hostViewMu              sync.Mutex
@@ -155,6 +154,7 @@ type Server struct {
 	networkPaused           bool
 	proxyNetworkLost        bool
 	proxyNetworkRetry       time.Time
+	pendingProxyRefresh     *pendingProxyRefresh // Accessed by serialized proxy operations.
 	proxyInterfaceLost      bool
 	proxyInterfaceError     string
 	proxyBindingCheck       proxyBindingCheck
@@ -225,6 +225,13 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 	if err := host.ProtectFile(lock.Name()); err != nil {
 		return err
 	}
+	// Holding the lock proves any connection record belongs to a controller
+	// that exited uncleanly. Remove it before listening: a caller that sees
+	// the lock held would otherwise send that controller's token to this
+	// listener and treat the 401 as an unauthenticated live owner.
+	if err := os.Remove(filepath.Join(profile, "control.json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := store.ImportLegacy(filepath.Dir(configPath)); err != nil {
 		diagnostics.Log("warn", "diagnostics", "legacy log import failed: "+err.Error())
 	}
@@ -238,7 +245,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 		return err
 	}
 	defer listener.Close()
-	s := &Server{profile: profile, configPath: configPath, exe: exe, clientOnly: clientOnly, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(), preferences: Preferences{Keyboard: defaultKeyboard(), AutoTimezone: true, AutoLanguage: true, BalancedDisplay: true, ProjectFileCache: true}}
+	s := &Server{profile: profile, configPath: configPath, exe: exe, clientOnly: clientOnly, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(), preferences: Preferences{Keyboard: defaultKeyboard(), AutoTimezone: true, AutoLanguage: true, ProjectFileCache: true}}
 	s.desktopEntry = fullConfigPath != ""
 	s.appUpdateConfigPath = configPath
 	if fullConfigPath != "" {
@@ -272,8 +279,6 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 		if b, e := os.ReadFile(filepath.Join(profile, "workbench.json")); e == nil {
 			// Existing profiles without this field used manual language settings.
 			s.preferences.AutoLanguage = false
-			// Preserve the original density of profiles saved before this setting.
-			s.preferences.BalancedDisplay = false
 			_ = json.Unmarshal(b, &s.preferences)
 		}
 		if !s.storageRecoveryStatus().Required {
@@ -291,7 +296,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 				return err
 			}
 		}
-		s.ensureDefaultPlugins()
+		s.bundledPlugins().ensure()
 		if e := s.retireLocalProxyCore(); e != nil {
 			// Revoke the gate even if the old process cannot be stopped.
 			// Keep the workbench available for importing its replacement.
@@ -382,6 +387,7 @@ func (s *Server) handler() http.Handler {
 		var input struct {
 			Token         string `json:"token"`
 			RemoteDesktop bool   `json:"remote_desktop,omitempty"`
+			TrustedView   bool   `json:"trusted_view,omitempty"`
 		}
 		if !readJSON(w, r, &input) {
 			return
@@ -390,7 +396,20 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, "Launcher refused", http.StatusUnauthorized)
 			return
 		}
-		ticket := s.issueTicketWithScope(input.RemoteDesktop)
+		// Only the desktop entry hands its window the trusted-view proof. A
+		// workload controller keeps that proof in launcher cookie jars.
+		if input.TrustedView && (!s.desktopEntry || input.RemoteDesktop) {
+			http.Error(w, "Launcher refused", http.StatusBadRequest)
+			return
+		}
+		scope := ticketPlain
+		switch {
+		case input.RemoteDesktop:
+			scope = ticketRemoteDesktop
+		case input.TrustedView:
+			scope = ticketTrustedView
+		}
+		ticket := s.issueScopedTicket(scope)
 		jsonReply(w, launchResponse{ConfigPath: s.configPath, ClientOnly: s.clientOnly, DesktopGateway: s.desktopEntry, SessionID: desktopSessionID(), URL: s.origin + "/?launch=" + randomToken()[:8] + "#" + ticket, Controller: s.identity})
 	})
 	if s.desktopEntry || s.clientOnly {
@@ -410,14 +429,17 @@ func (s *Server) handler() http.Handler {
 		if !readJSON(w, r, &v) {
 			return
 		}
-		ok, remoteDesktop := s.consumeTicketWithScope(v.Token)
+		scope, ok := s.consumeScopedTicket(v.Token)
 		if !ok {
 			http.Error(w, "访问凭证无效，请从 Cage 应用重新打开。", http.StatusUnauthorized)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: s.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
-		if remoteDesktop {
+		switch scope {
+		case ticketRemoteDesktop:
 			http.SetCookie(w, &http.Cookie{Name: s.cookieName() + "-remote-desktop", Value: remoteDesktopProof(s.token), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
+		case ticketTrustedView:
+			http.SetCookie(w, &http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
 		}
 		jsonReply(w, map[string]bool{"ok": true})
 	})
@@ -433,8 +455,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)
 	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
-	mux.HandleFunc("GET /api/token-usage", s.getTokenUsage)
-	mux.HandleFunc("POST /api/token-usage", s.mutateTokenUsage)
+	mux.HandleFunc("GET /api/token-usage", s.usage().get)
+	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
 	mux.HandleFunc("POST /api/vault", s.vaultMutation)
 	mux.HandleFunc("POST /api/vault/browser", s.vaultBrowser)
@@ -671,6 +693,9 @@ func (s *Server) handler() http.Handler {
 					http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
 					return
 				}
+				if access == accountAccessLocked && phoneRoom == nil && s.account.exists() && s.lockedAgentRead(w, r) {
+					return
+				}
 				s.account.markMissingAccount(w)
 				http.Error(w, "Cage 已锁定，请先登录", http.StatusLocked)
 				return
@@ -791,9 +816,18 @@ func jsonKind(t reflect.Type) string {
 	}
 	return "其他类型"
 }
+
+// Encode before writing, so a value JSON cannot represent becomes an error
+// response instead of an empty 200 that clients read as non-JSON output.
 func jsonReply(w http.ResponseWriter, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		diagnostics.Log("error", "api", "encode reply: "+err.Error())
+		http.Error(w, "响应编码失败", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(data, '\n'))
 }
 func requestError(w http.ResponseWriter, err error) {
 	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err)))
@@ -978,6 +1012,7 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	loc.IPClassification = exitpolicy.LookupIPClassification(r.Context(), filepath.Join(s.profile, "IP2PROXY.BIN"), loc.IP)
 	jsonReply(w, loc)
 }
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
@@ -1182,45 +1217,26 @@ func (s *Server) requestStop(w http.ResponseWriter, r *http.Request, logout bool
 
 func (s *Server) cookieName() string { u, _ := url.Parse(s.origin); return cookieName + "_" + u.Port() }
 
-func (s *Server) issueTicket() string {
-	return s.issueTicketWithScope(false)
-}
+// ticketScope records which extra proof /api/session grants with a ticket.
+type ticketScope int
 
-func (s *Server) issueTicketWithScope(remoteDesktop bool) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tickets == nil {
-		s.tickets = map[string]time.Time{}
-	}
-	if s.remoteDesktopTickets == nil {
-		s.remoteDesktopTickets = map[string]bool{}
-	}
-	for token, expires := range s.tickets {
-		if time.Now().After(expires) {
-			delete(s.tickets, token)
-			delete(s.remoteDesktopTickets, token)
-		}
-	}
-	token := randomToken()
-	s.tickets[token] = time.Now().Add(time.Minute)
-	if remoteDesktop {
-		s.remoteDesktopTickets[token] = true
-	}
-	return token
-}
+const (
+	ticketPlain ticketScope = iota
+	// ticketRemoteDesktop marks a desktop client that arrived over SSH.
+	ticketRemoteDesktop
+	// ticketTrustedView marks this computer's native desktop window.
+	ticketTrustedView
+)
+
+func (s *Server) issueTicket() string { return s.tickets.issue(ticketPlain) }
+
+func (s *Server) issueScopedTicket(scope ticketScope) string { return s.tickets.issue(scope) }
 
 func (s *Server) consumeTicket(token string) bool {
-	ok, _ := s.consumeTicketWithScope(token)
+	_, ok := s.tickets.redeem(token)
 	return ok
 }
 
-func (s *Server) consumeTicketWithScope(token string) (bool, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	expires, ok := s.tickets[token]
-	remoteDesktop := s.remoteDesktopTickets[token]
-	delete(s.tickets, token)
-	delete(s.remoteDesktopTickets, token)
-	valid := ok && time.Now().Before(expires)
-	return valid, valid && remoteDesktop
+func (s *Server) consumeScopedTicket(token string) (ticketScope, bool) {
+	return s.tickets.redeem(token)
 }

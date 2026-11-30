@@ -132,9 +132,11 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     applyBtnRef = useRef(null),
     mutating = useRef(false),
     delayReasons = useRef({}),
+    delayTargets = useRef({}),
     loading = useRef(false),
     latest = useRef(null),
     appliedFailure = useRef(null),
+    failedRefreshJob = useRef(""),
     rememberedRelaysRef = useRef(null),
     measuring = useRef(false),
     portDirty = useRef(false);
@@ -226,6 +228,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     if (mutating.current) return false;
     mutating.current = true;
     appliedFailure.current = null;
+    failedRefreshJob.current = "";
     setError("");
     setNotice("");
     setPending(action);
@@ -245,6 +248,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         if (current.settings_saved) {
           appliedFailure.current = { message: current.error };
         }
+        failedRefreshJob.current = current.recovery === "proxy-route-removed" ? current.id : "";
         throw new Error(current.error);
       }
       if (alive.current) {
@@ -265,7 +269,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         const inChainIntent =
           preferredMode === "chain" ||
           (routeDraft ?? savedHopsFromProxy(updated)).length > 1;
-        if (action === "import" && initializing && importedSource) {
+        if (action === "refresh" && input.confirm_refresh && !updated.selected && !updated.network_open) {
+          setNotice(tr("节点列表已更新，Cage 网络已断开。请选择并应用新节点以恢复联网。"));
+        } else if (action === "import" && initializing && importedSource) {
           setTab("nodes");
           if (importedSource.skipped?.length) {
             setNotice(
@@ -317,6 +323,30 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       if (alive.current) setPending("");
     }
   };
+  // A refresh without a hop of the applied route keeps the old configuration
+  // unless the user accepts disconnecting; the retry clears the whole route.
+  const refreshSource = async (input) => {
+    if (await mutate("refresh", input)) return true;
+    const jobID = failedRefreshJob.current;
+    if (!jobID || !alive.current) return false;
+    if (
+      !(await onConfirm({
+        title: tr("断开网络并更新？"),
+        body: tr("当前出口或中转节点不在更新后的节点列表中。继续更新会断开 Cage 网络；更新完成后，请选择并应用新节点以恢复联网。取消则保留当前连接和配置。"),
+        confirm: tr("断开网络并更新"),
+        danger: true,
+      }))
+    )
+      return false;
+    if (!(await mutate("refresh", { id: input.id, confirm_refresh: jobID }))) return false;
+    if (alive.current) {
+      setTab("nodes");
+      setSearch("");
+      setSource(input.id);
+      setRegion("");
+    }
+    return true;
+  };
   const applyRoute = async (nextHops) => {
     if (
       (!proxy.active && !needsMigration || Number(port) !== proxy.port) &&
@@ -347,6 +377,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
             try {
               const result = await api("/proxy/delay", { node_id: id });
               delete delayReasons.current[id];
+              delayTargets.current[id] = result.target;
               if (result.delay > 0) timings[id] = result.delay;
               if (alive.current)
                 setDelays((old) => ({ ...old, [id]: `${result.delay} ms` }));
@@ -382,6 +413,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     try {
       const result = await api("/proxy/delay", { node_id: targetID });
       delete delayReasons.current[targetID];
+      delayTargets.current[targetID] = result.target;
       if (alive.current) {
         setDelays((old) => ({ ...old, [targetID]: `${result.delay} ms` }));
         setRouteTest({ key, ok: true, delay: result.delay, error: "" });
@@ -437,7 +469,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       // A local source is updated in place from new YAML; node IDs, the
       // selection and exit rules follow unchanged node names (#507).
       const id = form.id, content = form.content;
-      if (await mutate("edit", value)) await mutate("refresh", { id, content });
+      if (await mutate("edit", value)) await refreshSource({ id, content });
       return;
     }
     mutate(form.id ? "edit" : "import", value);
@@ -688,13 +720,13 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     const delayLabel = delayRaw ? (delayIsError ? tr("不可用") : tr(delayRaw)) : tr("未测速");
     const delayTitle = delayReasons.current[n.id]
       ? localizeBackendMessage(delayReasons.current[n.id], tr)
-      : tr("检测此节点到 www.gstatic.com 的 HTTP 往返延迟，通常不含建连开销，不代表网页首开耗时");
+      : delayTargets.current[n.id] || tr("检测此节点到 www.gstatic.com 的 HTTP 往返延迟，通常不含建连开销，不代表网页首开耗时");
     return (
       <button
         type="button"
         className={`proxy-delay-btn${delayRaw ? (delayIsError ? " is-error" : " is-measured") : ""}`}
         aria-label={tr("测速 {0}", n.name)}
-        title={delayTitle}
+        title={proxy.running ? delayTitle : tr("环境启动并连接代理后检测网络延迟")}
         disabled={busy || !proxy.running}
         onClick={() => measure([n.id])}
       >
@@ -1953,7 +1985,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     disabled={busy}
                     aria-label={tr("更新 {0}", (s.name))}
                     onClick={() =>
-                      mutate("refresh", {
+                      refreshSource({
                         id: s.id,
                         host_download: hostRefresh,
                       })

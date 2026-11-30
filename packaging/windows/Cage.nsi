@@ -69,12 +69,14 @@ Var ExistingInstall
 Var DesktopShortcutControl
 Var StartMenuShortcutsControl
 Var InstallationMutex
+Var FolderInstallationMutex
 Var TransactionRecord
 Var InstallPhase
 Var InstallOutcome
 Var HelperExit
 Var DiagnosticArguments
 Var InstallerSystemLanguage
+Var BusyImage
 
 !include "CageInstallerLanguages.nsh"
 !include "CageInstallerLanguageSelection.nsh"
@@ -171,16 +173,43 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-Function .onGUIEnd
+!macro AcquireFolderInstallationMutex
+  ; Cage's launch guard checks this lock for its own folder only, so an
+  ; installer another account runs for its folder does not keep Cage closed.
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation lock-key -Target "$INSTDIR"'
+  Pop $0
+  Pop $1
+  StrLen $2 $1
+  ${If} $0 != 0
+  ${OrIf} $2 != 64
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail0)"
+  ${EndIf}
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\Cage.Installation-$1") p.r0'
+  ${If} $0 == 0
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail0)"
+  ${EndIf}
+  StrCpy $FolderInstallationMutex $0
+!macroend
+
+!macro ReleaseInstallationMutexes
+  ${If} $FolderInstallationMutex != ""
+    System::Call 'kernel32::CloseHandle(p $FolderInstallationMutex)'
+    StrCpy $FolderInstallationMutex ""
+  ${EndIf}
   ${If} $InstallationMutex != ""
     System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
+    StrCpy $InstallationMutex ""
   ${EndIf}
+!macroend
+
+Function .onGUIEnd
+  !insertmacro ReleaseInstallationMutexes
 FunctionEnd
 
 Function un.onGUIEnd
-  ${If} $InstallationMutex != ""
-    System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
-  ${EndIf}
+  !insertmacro ReleaseInstallationMutexes
 FunctionEnd
 
 Function LoadShortcutOptions
@@ -250,8 +279,10 @@ Function SetDefaultInstallDirectory
   ${EndIf}
 FunctionEnd
 
-!macro CheckStopped FILE
-  ${If} ${FileExists} "$INSTDIR\${FILE}"
+; Records the first busy image in $BusyImage and leaves the decision to the caller.
+!macro ProbeStopped FILE
+  ${If} $BusyImage == ""
+  ${AndIf} ${FileExists} "$INSTDIR\${FILE}"
     ; Exclusive write access also detects images whose VM/controller has no window.
     ; Process exit can precede release of its executable's sharing lock.
     ; Retry sharing/lock violations briefly; never replace an image still in use.
@@ -277,12 +308,29 @@ FunctionEnd
     Pop $2
     Pop $1
     ${If} $0 == -1
-      StrCpy $HelperExit "application_file_in_use"
-      SetErrorLevel 2
-      Abort "$(CageSetupStop)"
+      StrCpy $BusyImage "${FILE}"
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r0)'
     ${EndIf}
-    System::Call 'kernel32::CloseHandle(p r0)'
   ${EndIf}
+!macroend
+
+!macro CheckStopped FILE
+  StrCpy $BusyImage ""
+  !insertmacro ProbeStopped "${FILE}"
+  ${If} $BusyImage != ""
+    StrCpy $HelperExit "application_file_in_use"
+    SetErrorLevel 2
+    Abort "$(CageSetupStop)"
+  ${EndIf}
+!macroend
+
+!macro ProbeApplicationStopped
+  StrCpy $BusyImage ""
+  !insertmacro ProbeStopped "Cage.exe"
+  !insertmacro ProbeStopped "resources\cage.exe"
+  !insertmacro ProbeStopped "resources\mihomo.exe"
+  !insertmacro ProbeStopped "resources\runtime\qemu\qemu-system-x86_64.exe"
 !macroend
 
 Function .onInit
@@ -460,6 +508,9 @@ Section "Cage" Main
   ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
   ; managed compiler reference from the plugin working directory.
   SetOutPath "$TEMP"
+  ; Taken before the second probe below, so a Cage opened after it exits at
+  ; launch and one opened earlier is still found by that probe.
+  !insertmacro AcquireFolderInstallationMutex
   DetailPrint "$(CageSetupDetail6)"
   !insertmacro InstallPhase "preparing_file_transaction"
   ; CageData is the default storage of a packaged Windows installation. It
@@ -476,6 +527,21 @@ Section "Cage" Main
     Abort "$(CageSetupDetail7)"
   ${EndIf}
   ${If} $ExistingInstall == "1"
+    ; Cage can be opened again while the payload unpacks. Windows lets detach
+    ; rename a running image, so the old App and controller would keep running
+    ; from the backup folder and the new App would attach to that controller.
+    !insertmacro InstallPhase "rechecking_running_application"
+    !insertmacro ProbeApplicationStopped
+    ${If} $BusyImage != ""
+      StrCpy $HelperExit "application_file_in_use"
+      Call WriteInstallDiagnostic
+      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+      Pop $0
+      Pop $1
+      RMDir /r "$StageDir"
+      SetErrorLevel 2
+      Abort "$(CageSetupStop)"
+    ${EndIf}
     !insertmacro InstallPhase "moving_previous_application"
     ; The installation folder itself stays; only its program and personal
     ; entries move, so kept data and open handles below it are untouched.
@@ -623,6 +689,9 @@ Section "Cage" Main
     Pop $0
   ${EndIf}
   !insertmacro InstallPhase "completed"
+  ; Release before the finish page: its Run option and the new shortcuts start
+  ; Cage, whose launch guard treats a held installation mutex as busy.
+  !insertmacro ReleaseInstallationMutexes
   SetErrorLevel 0
 SectionEnd
 
@@ -673,6 +742,7 @@ Section "Uninstall"
   ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
   ; managed compiler reference from the plugin working directory.
   SetOutPath "$TEMP"
+  !insertmacro AcquireFolderInstallationMutex
   !insertmacro UninstallPhase "removing_owned_files"
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation uninstall -Target "$INSTDIR" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'
   Pop $0

@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // Preserve causes for errors.Is/As without exposing private socket paths,
@@ -186,6 +186,13 @@ func DelayError(err error) error {
 	default:
 		return fmt.Errorf("测速失败：%w", err)
 	}
+}
+
+// DelayTimedOut reports whether a raw /proxies/{id}/delay error is the core's
+// timeout reply, which another target may still answer.
+func DelayTimedOut(err error) bool {
+	var core *coreError
+	return errors.As(err, &core) && (core.status == http.StatusGatewayTimeout || core.status == http.StatusRequestTimeout)
 }
 
 func Running(ctx context.Context, profile string, s Store) bool {

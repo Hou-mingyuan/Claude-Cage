@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
-	"github.com/sylvinus/agent-vm/internal/paths"
-	"github.com/sylvinus/agent-vm/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 // hostToolsPort is where the environment reaches the tools, on its own
@@ -28,6 +26,11 @@ import (
 // Claude's configuration is written once and then left alone: Claude rewrites
 // that file itself, and a second writer would race with it.
 const hostToolsPort = 18962
+
+// Pathname sockets are reachable from the VM's account network namespaces.
+// Both SSH forwards terminate at the same authenticated tool server.
+const hostToolsSocketDir = "/run/host-tools"
+const hostToolsSocket = hostToolsSocketDir + "/mcp.sock"
 
 //go:embed host_tools_config.py
 var hostToolsConfigScript string
@@ -243,8 +246,16 @@ func (s *Server) startHostTools(serving bool) error {
 	tools.bridge = bridge
 	s.reattachClientPluginBridge(bridge)
 	forward := fmt.Sprintf("127.0.0.1:%d:%s", hostToolsPort, bridge.Addr())
-	s.releaseHostToolsPort(ctx)
-	cmd := s.sshCommandWithForwarding(ctx, "-o", "ExitOnForwardFailure=yes", "-N", "-T", "-R", forward, s.sshTarget())
+	args := []string{"-o", "ExitOnForwardFailure=yes", "-N", "-T", "-R", forward}
+	if s.accountDesktopsSupported() {
+		args = append(args, "-R", hostToolsSocket+":"+bridge.Addr())
+	}
+	if err := s.prepareHostToolsForward(ctx); err != nil {
+		close(tools.done)
+		tools.close()
+		return fmt.Errorf("prepare host tools forward: %w", err)
+	}
+	cmd := s.sshCommandWithForwarding(ctx, append(args, s.sshTarget())...)
 	// Ask SSH to end the connection itself. Killed outright, it leaves the
 	// environment holding the port for minutes, and no new forward can bind.
 	cmd.Cancel = func() error {
@@ -268,7 +279,7 @@ func (s *Server) startHostTools(serving bool) error {
 	}()
 	configure, finish := context.WithTimeout(ctx, 15*time.Second)
 	defer finish()
-	if err = s.writeHostToolsConfig(configure, token, "add"); err != nil {
+	if err = writeHostToolsConfig(configure, s.link(), token, "add"); err != nil {
 		tools.close()
 		return err
 	}
@@ -285,17 +296,23 @@ func (s *Server) startHostTools(serving bool) error {
 // application was stopped abruptly. Anything else on the port is left alone.
 // Only root can see which process holds another session's socket.
 const hostToolsReleaseScript = `pid=$(sudo -n ss -H -ltnp 'sport = :%d' 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n 1)
-case "$(cat "/proc/$pid/comm" 2>/dev/null)" in sshd*) kill "$pid" ;; esac
-exit 0`
+case "$(cat "/proc/$pid/comm" 2>/dev/null)" in sshd*) kill "$pid" || : ;; esac
+`
 
-func (s *Server) releaseHostToolsPort(ctx context.Context) {
+func (s *Server) prepareHostToolsForward(ctx context.Context) error {
 	release, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := s.sshCommand(release, "-T", s.sshTarget(), "--", "exec /bin/sh")
-	cmd.Stdin = strings.NewReader(fmt.Sprintf(hostToolsReleaseScript, hostToolsPort))
-	if err := cmd.Run(); err != nil {
-		diagnostics.Log("warn", "host-tools", fmt.Sprintf("release error=%v", err))
+	script := fmt.Sprintf(hostToolsReleaseScript, hostToolsPort)
+	if s.accountDesktopsSupported() {
+		// sshd can leave its pathname socket behind when the session ends.
+		script += `set -e
+sudo -n install -d -m 0700 -o "$(id -u)" ` + hostToolsSocketDir + `
+if test -S ` + hostToolsSocket + `; then rm -- ` + hostToolsSocket + `; fi
+`
 	}
+	cmd.Stdin = strings.NewReader(script)
+	return cmd.Run()
 }
 
 // stopSecretPluginsOnLock stops, when Cage locks, the plugins whose programs
@@ -371,7 +388,7 @@ func (s *Server) syncHostToolsConfigNow(parent context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	if err = s.writeHostToolsConfig(ctx, token, "add"); err != nil {
+	if err = writeHostToolsConfig(ctx, s.link(), token, "add"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("sync error=%v", err))
 	}
 }
@@ -389,7 +406,7 @@ func (s *Server) refreshHostToolsConfig(tools *hostTools) {
 	}
 	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 15*time.Second)
 	defer cancel()
-	if err = s.writeHostToolsConfig(ctx, token, "add"); err != nil {
+	if err = writeHostToolsConfig(ctx, s.link(), token, "add"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("refresh error=%v", err))
 	}
 }
@@ -406,7 +423,7 @@ func (s *Server) removeHostToolsConfig() {
 	}
 	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 15*time.Second)
 	defer cancel()
-	if err := s.writeHostToolsConfig(ctx, "", "remove"); err != nil {
+	if err := writeHostToolsConfig(ctx, s.link(), "", "remove"); err != nil {
 		diagnostics.Log("warn", "host-tools", fmt.Sprintf("remove error=%v", err))
 		return
 	}
@@ -638,23 +655,17 @@ func hostToolsEntry(token string) map[string]any {
 
 // writeHostToolsConfig adds the entry to, or removes it from, each Claude
 // Code profile and the desktop app in the environment. The token travels on SSH stdin, never argv.
-func (s *Server) writeHostToolsConfig(ctx context.Context, token, action string) error {
+func writeHostToolsConfig(ctx context.Context, guest Guest, token, action string) error {
 	entry, err := json.Marshal(hostToolsEntry(token))
 	if err != nil {
 		return err
 	}
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec python3 - computer "+action)
-	cmd.Stdin = strings.NewReader(hostToolsConfigInput(entry))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && stderr.Len() > 0 {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return err
+	// Repeated every minute for profiles created meanwhile.
+	_, stderr, err := guest.QuickInput(ctx, "exec python3 - computer "+action, []byte(hostToolsConfigInput(entry)), 64<<10)
+	if err != nil && strings.TrimSpace(stderr) != "" {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
-	return nil
+	return err
 }
 
 // hostToolsConfigInput is the script preceded by the values it reads back

@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/pbnjay/memory"
-	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 // A VM handed more CPU or RAM than the host can spare makes the host
@@ -25,6 +25,15 @@ var CPUs = func() int { return runtime.NumCPU() }
 
 // MemGiB is the host's RAM in GiB, 0 when it cannot be told.
 var MemGiB = func() int { return int(memory.TotalMemory() >> 30) }
+
+// WindowsAvailableMemory returns the physical bytes available for a new QEMU
+// process. A zero observation leaves the normal host-share policy in effect.
+var WindowsAvailableMemory = func() uint64 {
+	if runtime.GOOS == "windows" {
+		return memory.FreeMemory()
+	}
+	return 0
+}
 
 var positiveRe = regexp.MustCompile(`^[1-9][0-9]*$`)
 

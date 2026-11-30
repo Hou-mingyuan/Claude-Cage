@@ -18,6 +18,8 @@ test("localizeBackendMessage preserves original Chinese in default locale", () =
 test("localizeBackendMessage translates ErrLocalProxyNode and dynamic backend errors across all 14 languages", () => {
   const errLocalNode = "本机代理端口不能用作节点。请导入原客户端的具体节点，在 Cage 中按中转到最终出口的顺序重新配置并应用";
   const samples = [
+    "启动 Linux 基础环境失败：虚拟机内存分配失败。请关闭占用内存的应用，或在“计算资源”中调低内存上限后重试。",
+    "准备 Linux 环境失败：Windows 可用物理内存不足 3 GiB。请关闭占用内存的应用，释放内存后重试。",
     errLocalNode,
     `节点 "local-socks" 需要迁移：${errLocalNode}`,
     `没有可导入的节点，已跳过 2 个；第 1 个节点 "socks1"：${errLocalNode}；第 2 个节点 "bad"：节点协议暂不支持`,
@@ -82,4 +84,14 @@ test("Russian ErrLocalProxyNode and daily refresh interval match issue #749 expe
   const ruErr = localizeBackendMessage(errLocalNode, localize);
   assert.match(ruErr, /\p{Script=Cyrillic}/u);
   assert.doesNotMatch(ruErr, /\p{Script=Han}/u);
+});
+
+test("a coded failure is translated under its code and keeps the code", () => {
+  const message = "连接代理节点失败：所选代理节点拒绝了连接，它的端口没有开放。请核对该节点的服务器地址和端口。外网保持关闭。（代码 node.connect.refused）";
+  const catalog = { "node.connect.refused": "The selected node refused the connection." };
+  const localize = (source, ...values) => formatMessage(Object.hasOwn(catalog, source) ? catalog[source] : source, ...values);
+  assert.equal(localizeBackendMessage(message, localize), "The selected node refused the connection. (node.connect.refused)");
+  // Without a translation for the code, the message stays as the backend wrote it.
+  assert.equal(localizeBackendMessage(message, formatMessage), message);
+  assert.equal(localizeBackendMessage(message.replace("node.connect.refused", "node.connect.timeout"), localize), message.replace("node.connect.refused", "node.connect.timeout"));
 });

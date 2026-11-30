@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 var (
@@ -53,6 +53,17 @@ type proxyInput struct {
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`
+	// ConfirmRefresh identifies the failed job whose subscription was reviewed.
+	ConfirmRefresh string `json:"confirm_refresh"`
+}
+
+// Keep only the last manually requested conflicting refresh in memory. Its
+// subscription can contain node credentials and must not be sent to the UI.
+type pendingProxyRefresh struct {
+	jobID, sourceID, sourceURL, revision string
+	updated                              time.Time
+	data                                 []byte
+	usage                                string
 }
 
 func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +212,9 @@ var proxyCoreActions = map[string]bool{"import": true, "import-local": true, "re
 // workbench keep their wording, and translation. Checks against saved sources
 // and nodes stay in changeProxy, which runs serialized with other operations.
 func checkProxyInput(action string, in proxyInput) error {
+	if in.ConfirmRefresh != "" && (action != "refresh" || in.Content != "" || in.URL != "" || in.HostDownload) {
+		return errors.New("确认更新时仅需提供来源 id 和首次更新的作业 confirm_refresh")
+	}
 	switch action {
 	case "import":
 		if in.ID != "" {
@@ -325,7 +339,12 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 		return nil
 	}}, nil
 }
-func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64) error {
+func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64) (result error) {
+	// A later manual mutation supersedes any outstanding confirmation.
+	// Automatic refreshes compare the source timestamp and applied revision below.
+	if resumeVersion != nil && in.ConfirmRefresh == "" {
+		s.pendingProxyRefresh = nil
+	}
 	p, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return err
@@ -478,7 +497,19 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return errors.New("订阅来源不存在")
 			}
 			src := p.Sources[index]
-			if src.URL == "" {
+			if in.ConfirmRefresh != "" {
+				pending := s.pendingProxyRefresh
+				if pending == nil || pending.jobID != in.ConfirmRefresh || pending.sourceID != src.ID ||
+					pending.sourceURL != src.URL || !pending.updated.Equal(src.Updated) || pending.revision != p.Revision {
+					return errors.New("这次更新的确认已过期，请重新更新来源")
+				}
+				data, usage = pending.data, pending.usage
+				defer func() {
+					if result == nil {
+						s.pendingProxyRefresh = nil
+					}
+				}()
+			} else if src.URL == "" {
 				// A local source is updated from new YAML in place. The source ID
 				// and node names keep node IDs, selection and exit bindings (#507).
 				if strings.TrimSpace(in.Content) == "" {
@@ -495,7 +526,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				in.ID = ""
 			}
 		}
-		if in.URL != "" && action != "import-local" {
+		if in.URL != "" && action != "import-local" && in.ConfirmRefresh == "" {
 			s.setMessage("正在下载节点订阅…")
 			client, e := s.subscriptionClient(in.HostDownload)
 			if e != nil {
@@ -513,7 +544,21 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 		}
-		if prunedRelayNodes, err = p.ImportWithPruned(in.Name, in.URL, data, in.ID, in.Interval, usage); err != nil {
+		importSource := p.ImportWithPruned
+		if action == "refresh" && in.ConfirmRefresh != "" {
+			// The subscription is already downloaded through the current route;
+			// the network closes below only after the new nodes validate.
+			importSource = p.ImportDroppingRoute
+		}
+		if prunedRelayNodes, err = importSource(in.Name, in.URL, data, in.ID, in.Interval, usage); err != nil {
+			var removed *managedproxy.RouteRemovedError
+			if action == "refresh" && resumeVersion != nil && errors.As(err, &removed) {
+				src := p.Sources[index]
+				s.pendingProxyRefresh = &pendingProxyRefresh{
+					jobID: s.jobs.execution().id, sourceID: src.ID, sourceURL: src.URL,
+					updated: src.Updated, revision: p.Revision, data: data, usage: usage,
+				}
+			}
 			s.proxySourceFailure(in.ID, err)
 			return err
 		}
@@ -691,16 +736,52 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 
 var nodeHostname = regexp.MustCompile(`^(?i:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?i:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$`)
 
-// measureProxyDelay asks the running core to time one node. Tests replace it.
-var measureProxyDelay = func(ctx context.Context, profile, nodeID string) (int, error) {
+// Delay targets. A single target can time out through a working node (for
+// example when the exit's route to one CDN is degraded), so a timeout on the
+// primary target is retried once on the fallback before blaming the node.
+const (
+	proxyDelayPrimaryURL  = "https://www.gstatic.com/generate_204"
+	proxyDelayFallbackURL = "https://cp.cloudflare.com/generate_204"
+)
+
+// coreDelay asks the running core to time one node against one target.
+func coreDelay(ctx context.Context, profile, nodeID, target string) (int, error) {
 	var v struct {
 		Delay int `json:"delay"`
 	}
-	err := managedproxy.API(ctx, profile, "GET", "/proxies/"+url.PathEscape(nodeID)+"/delay?timeout=5000&url="+url.QueryEscape("https://www.gstatic.com/generate_204"), nil, &v)
-	if err != nil {
-		return 0, managedproxy.DelayError(err)
+	err := managedproxy.API(ctx, profile, "GET", "/proxies/"+url.PathEscape(nodeID)+"/delay?timeout=5000&url="+url.QueryEscape(target), nil, &v)
+	return v.Delay, err
+}
+
+// measureProxyDelay times one node and returns the target that answered.
+// Only a timeout falls back: an unloaded node or an upstream connection error
+// would fail the same way on any target. Tests replace it.
+var measureProxyDelay = func(ctx context.Context, profile, nodeID string) (int, string, error) {
+	delay, err := coreDelay(ctx, profile, nodeID, proxyDelayPrimaryURL)
+	if err == nil {
+		return delay, proxyDelayPrimaryURL, nil
 	}
-	return v.Delay, nil
+	if !managedproxy.DelayTimedOut(err) || ctx.Err() != nil {
+		return 0, "", managedproxy.DelayError(err)
+	}
+	delay, fallbackErr := coreDelay(ctx, profile, nodeID, proxyDelayFallbackURL)
+	if fallbackErr == nil {
+		return delay, proxyDelayFallbackURL, nil
+	}
+	if managedproxy.DelayTimedOut(fallbackErr) {
+		// Both targets timed out: report the timeout, not the fallback's state.
+		return 0, "", managedproxy.DelayError(err)
+	}
+	return 0, "", managedproxy.DelayError(fallbackErr)
+}
+
+// delayTarget names the measured target in replies only when it differs from
+// the primary, so the usual reply shape stays unchanged.
+func delayTarget(target string) string {
+	if target == proxyDelayPrimaryURL {
+		return ""
+	}
+	return target
 }
 
 const (
@@ -713,10 +794,16 @@ const (
 type proxyDelayResult struct {
 	NodeID string `json:"node_id"`
 	Delay  int    `json:"delay,omitempty"`
+	Target string `json:"target,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
 
-// proxyDelay measures one node (node_id, reply {"delay"}) or several
+type proxyDelayReply struct {
+	Delay  int    `json:"delay"`
+	Target string `json:"target,omitempty"`
+}
+
+// proxyDelay measures one node (node_id, reply {"delay", "target"}) or several
 // (node_ids, reply {"results", "best"}). It never changes the selected node:
 // "best" is the fastest successful node, which the caller may apply with
 // proxy.select, so the usual exit and network checks still run.
@@ -743,12 +830,12 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
-		delay, err := measureProxyDelay(r.Context(), s.profile, in.NodeID)
+		delay, target, err := measureProxyDelay(r.Context(), s.profile, in.NodeID)
 		if err != nil {
 			requestError(w, err)
 			return
 		}
-		jsonReply(w, map[string]int{"delay": delay})
+		jsonReply(w, proxyDelayReply{Delay: delay, Target: delayTarget(target)})
 		return
 	}
 	if in.NodeID != "" {
@@ -789,8 +876,8 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 					results[i] = proxyDelayResult{NodeID: id, Error: reason}
 					continue
 				}
-				delay, err := measureProxyDelay(r.Context(), s.profile, id)
-				results[i] = proxyDelayResult{NodeID: id, Delay: delay}
+				delay, target, err := measureProxyDelay(r.Context(), s.profile, id)
+				results[i] = proxyDelayResult{NodeID: id, Delay: delay, Target: delayTarget(target)}
 				if err != nil {
 					results[i] = proxyDelayResult{NodeID: id, Error: err.Error()}
 				}

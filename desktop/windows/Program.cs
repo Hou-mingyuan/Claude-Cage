@@ -30,6 +30,12 @@ internal static class Program
             if (File.Exists(output)) File.Delete(output);
         }
         else if (args.Length != 0) return 2;
+        // Exit before starting anything from this folder, including the backend
+        // that supplies translations: a dialog would also keep this image busy.
+        // The update helper opens the installed version when it finishes.
+        if (UpdateInstaller.InstallationInProgress(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
+                Guid.TryParse(Environment.GetEnvironmentVariable("CAGE_UPDATE_CONFIRMATION"), out _)))
+            return SmokeOutput == null ? 0 : 3;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Backend.Report(e.ExceptionObject is Exception error ? error.ToString() : "Unhandled native exception").GetAwaiter().GetResult();
         Application.ThreadException += (_, e) => {
             Backend.Report(e.Exception.ToString()).GetAwaiter().GetResult();
@@ -54,7 +60,12 @@ internal static class Program
                 using var client = new NamedPipeClientStream(".", "Cage-" + key, PipeDirection.Out, PipeOptions.CurrentUserOnly);
                 client.Connect(3000); client.WriteByte(1);
             }
-            catch (IOException) { MessageBox.Show(InterfaceLanguage.Text("Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。"), "Cage"); }
+            // CurrentUserOnly rejects a pipe whose owner is the other elevation's
+            // default owner (the user or Administrators) with UnauthorizedAccessException.
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(InterfaceLanguage.Text("Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。"), "Cage");
+            }
             catch (TimeoutException) { MessageBox.Show(InterfaceLanguage.Text("Cage 正在启动，请稍候。"), "Cage"); }
             return 0;
         }

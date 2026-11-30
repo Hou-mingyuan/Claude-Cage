@@ -1,3 +1,4 @@
+import { mobileText } from "./language.mjs";
 import { browserRequest, desktopRequest } from "./transport.mjs";
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -74,20 +75,32 @@ export function framePoint(rect, frame, x, y) {
 
 // Only frame reads repeat. One input or resize is followed by a fresh frame
 // before the next input is accepted. A failed write is never replayed.
-export function connectDisplay(stage, update, id, start, tool, initialURL) {
+export function connectDisplay(stage, update, id, start, tool, initialURL, options = {}) {
   const desktop = tool === "desktop";
   const request = desktop ? desktopRequest : browserRequest;
-  const toolName = desktop ? "Claude Desktop" : "远程浏览器";
+  const toolName = desktop ? "Claude Desktop" : mobileText("远程浏览器");
   let waitingSince = 0, homeNotice = "";
   const base = "/" + id;
   let alive = true, visible = true, opened = false, opening = true, writing = false;
   let frame = null, read, timer, paused = false, mayExist = false;
   let generation = 0, actionFrame = false, quietReads = 0, writeType = "";
-  let pixelRatioSupported = false;
-  const displaySize = () => ({...viewportSize(stage),
-    ...(pixelRatioSupported ? {pixel_ratio:clamp(window.devicePixelRatio || 1, 1, 8)} : {})});
-  const needsResize = size => frame && (frame.width !== size.width || frame.height !== size.height ||
-    (pixelRatioSupported && frame.requested_pixel_ratio !== size.pixel_ratio));
+  let pixelRatioSupported = false, frameTagSupported = false, qualitySupported = false;
+  let quality = desktop && options?.quality === "smooth" ? "smooth" : "standard";
+  const effectivePixelRatio = () => {
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 8);
+    return quality === "smooth" ? Math.min(dpr, 1.5) : dpr;
+  };
+  const displaySize = () => ({
+    ...viewportSize(stage),
+    ...(pixelRatioSupported ? { pixel_ratio: effectivePixelRatio() } : {}),
+    ...(qualitySupported ? { quality } : {}),
+  });
+  const needsResize = size => frame && (
+    frame.width !== size.width ||
+    frame.height !== size.height ||
+    (pixelRatioSupported && frame.requested_pixel_ratio !== size.pixel_ratio) ||
+    (qualitySupported && frame.quality !== size.quality)
+  );
   let queuedScroll = null, scrollTimer;
   // Only untransmitted displacement lives in this queue. A scroll is taken
   // out before sending; neither an interrupted write nor an old document replays it.
@@ -112,7 +125,7 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
     paused = true;
     if (!desktop && operation === "frame" && error.status === 503) opened = mayExist = false;
     const reopen = !opened || [401, 404, 410, 423].includes(error.status) || (error.status === 403 && operation !== "action");
-    const message = error.status === 404 && !opened ? "这台电脑尚不支持" + toolName + "，请更新电脑端 Cage。" :
+    const message = error.status === 404 && !opened ? mobileText("这台电脑尚不支持{0}，请更新电脑端 Cage。", toolName) :
       error.message;
     publish({error: message, uncertain: operation === "action" && !error.status, reopen});
   }
@@ -139,20 +152,27 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
     quietReads = changed || fromAction ? 0 : Math.min(5, quietReads + 1);
     // The first follow-up catches delayed paint after an input. Stable pages
     // use conditional reads and progressively return to the idle cadence.
-    const delay = desktop ? 450 : [90, 180, 380, 800, 1500, 2500][quietReads];
+    const delay = desktop
+      ? (quality === "smooth"
+          ? [60, 120, 260, 600, 1200, 2000][quietReads]
+          : frameTagSupported
+            ? [90, 180, 380, 750, 1400, 2200][quietReads]
+            : 450)
+      : [90, 180, 380, 800, 1500, 2500][quietReads];
     timer = setTimeout(readFrame, delay);
   }
   async function decodeFrame(next, valid) {
     if (next?.id !== id || typeof next.image !== "string" || !next.image ||
         typeof next.document !== "string" || !Number.isInteger(next.width) || next.width <= 0 ||
-        !Number.isInteger(next.height) || next.height <= 0) throw new Error("主机返回的画面无效。");
+        !Number.isInteger(next.height) || next.height <= 0) throw new Error(mobileText("主机返回的画面无效。"));
     if ((next.content_width !== undefined || next.content_height !== undefined) &&
         (!Number.isFinite(next.content_width) || next.content_width <= 0 ||
-         !Number.isFinite(next.content_height) || next.content_height <= 0)) throw new Error("主机返回的画面尺寸无效。");
+         !Number.isFinite(next.content_height) || next.content_height <= 0)) throw new Error(mobileText("主机返回的画面尺寸无效。"));
     const src = "data:image/jpeg;base64," + next.image;
     const changed = frame?.image !== src || !sameSurface(frame, next) || frame.focus !== next.focus ||
       frame.url !== next.url || frame.title !== next.title || frame.password !== next.password || frame.window !== next.window || frame.shared !== next.shared ||
-      frame.login_supported !== next.login_supported || frame.content_width !== next.content_width || frame.content_height !== next.content_height;
+      frame.login_supported !== next.login_supported || frame.content_width !== next.content_width || frame.content_height !== next.content_height ||
+      frame.quality !== next.quality;
     if (frame?.image !== src) {
       const image = new Image();
       image.src = src;
@@ -162,6 +182,8 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
     if (next.url && next.url !== "about:blank") homeNotice = "";
     if (next.action_frame === true) actionFrame = true;
     pixelRatioSupported = desktop && next.pixel_ratio_supported === true;
+    frameTagSupported = desktop && next.frame_tag_supported === true;
+    qualitySupported = desktop && next.quality_supported === true;
     waitingSince = 0;
     frame = {...next, image:src};
     return changed;
@@ -172,13 +194,14 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
     read = controller;
     const valid = () => read === controller && !controller.signal.aborted && alive && visible && !paused;
     const known = frame;
-    const tag = !desktop && actionFrame && /^[a-f0-9]{32}$/.test(known?.frame_tag || "") ? known.frame_tag : "";
+    const supportsTag = desktop ? frameTagSupported : actionFrame;
+    const tag = supportsTag && /^[a-f0-9]{32}$/.test(known?.frame_tag || "") ? known.frame_tag : "";
     try {
       const next = await request(base + "/frame" + (tag ? "?after=" + tag : ""), {signal:controller.signal});
       if (!valid()) return;
       let changed = false;
       if (next?.unchanged === true) {
-        if (!tag || frame !== known || next.id !== id || next.frame_tag !== tag) throw new Error("远程画面的版本不匹配，请重新读取。");
+        if (!tag || frame !== known || next.id !== id || next.frame_tag !== tag) throw new Error(mobileText("远程画面的版本不匹配，请重新读取。"));
       } else {
         changed = await decodeFrame(next, valid);
         if (changed === null) return;
@@ -224,7 +247,7 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
       if (actionFrame && result?.image) {
         feedback = await decodeFrame(result, valid) !== null;
       } else {
-        if (result?.id !== id) throw new Error("主机未确认这次操作，请重新读取画面。");
+        if (result?.id !== id) throw new Error(mobileText("主机未确认这次操作，请重新读取画面。"));
         frame = null;
       }
       return valid();
@@ -274,7 +297,7 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
       if (tool === "browser" && initialURL) body.url = initialURL;
       if (tool === "claude") body.url = "https://claude.ai/";
       const result = await request("/open", {body});
-      if (result?.id !== id) throw new Error("主机未确认这次画面连接。");
+      if (result?.id !== id) throw new Error(mobileText("主机未确认这次画面连接。"));
       if (tool === "browser" && typeof result.home_notice === "string") homeNotice = result.home_notice;
       actionFrame = result.action_frame === true;
       opened = true; mayExist = true;
@@ -304,23 +327,41 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
   }
   return {
     send, canSend, scroll, cancelScroll,
+    setQuality(nextQuality) {
+      if (!desktop) return;
+      const normalized = nextQuality === "smooth" ? "smooth" : "standard";
+      if (normalized === quality) return;
+      quality = normalized;
+      if (!alive || !visible || !opened || paused || !frame) return;
+      const size = displaySize();
+      if (needsResize(size) && !writing) {
+        cancelRead();
+        void send({type: "resize", ...size}, frame, "resize");
+      }
+    },
     async navigate(url) {
-      if (!alive || !visible || !opened || paused) throw new Error("请先恢复远程画面，再前往网址。");
+      if (!alive || !visible || !opened || paused) throw new Error(mobileText("请先恢复远程画面，再前往网址。"));
       if (awaitingResizeFrame && !pendingAddress) {
         return new Promise(resolve => {pendingAddress = {url, resolve};});
       }
-      if (writing || !frame || pendingAddress) throw new Error("上一项操作尚未完成，请稍后再次前往。");
+      if (writing || !frame || pendingAddress) throw new Error(mobileText("上一项操作尚未完成，请稍后再次前往。"));
       return send({type: "navigate", url}, frame);
     },
     offline() {
       if (!alive) return;
       generation++; cancelRead(); clearTimeout(resizeTimer);
-      failure(new Error("网络已断开，恢复后请重新读取画面。"), writing && writeType !== "resize" ? "action" : "frame");
+      failure(new Error(mobileText("网络已断开，恢复后请重新读取画面。")), writing && writeType !== "resize" ? "action" : "frame");
     },
     refresh() {
       if (!opened || !alive || !visible) return;
       paused = false; waitingSince = 0;
       publish({});
+      void readFrame();
+    },
+    nudge() {
+      if (!opened || !alive || !visible || paused || writing) return;
+      quietReads = 0;
+      cancelRead();
       void readFrame();
     },
     visibility(active) {
@@ -331,8 +372,8 @@ export function connectDisplay(stage, update, id, start, tool, initialURL) {
         cancelRead(); clearTimeout(resizeTimer); frame = null;
         if (alive) update({});
       } else if (alive) {
-        if (!opened && !opening) publish({error: "远程画面未连接。", reopen: true});
-        else if (paused) publish({error: "请重新读取远程画面。", reopen: !opened});
+        if (!opened && !opening) publish({error: mobileText("远程画面未连接。"), reopen: true});
+        else if (paused) publish({error: mobileText("请重新读取远程画面。"), reopen: !opened});
         else void readFrame();
       }
     },

@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 // Keep the first QEMU stderr messages from this failed start visible through
@@ -72,9 +73,13 @@ func vmStartError(cause error, instanceDir string, since time.Time) error {
 		if message == "" || strings.Contains(strings.ToLower(message), "warning:") {
 			continue
 		}
-		messages = append(messages, diagnostics.Redact(message))
-		if len(messages) == 6 {
+		if strings.Contains(message, cage.QEMUGuestMemoryFailure) {
+			// This fatal error may follow several informational records.
+			messages = []string{diagnostics.Redact(message)}
 			break
+		}
+		if len(messages) < 6 {
+			messages = append(messages, diagnostics.Redact(message))
 		}
 	}
 	if len(messages) == 0 {
