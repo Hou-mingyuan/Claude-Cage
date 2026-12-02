@@ -455,6 +455,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)
 	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
+	mux.HandleFunc("POST /api/claude-account-browsers", s.newAccountBrowser)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
@@ -1154,6 +1155,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			return s.startEnvironmentDisk(true, true)
+		}
+		if s.vmRunning() {
+			// The network recheck button starts an environment that runs but
+			// is not ready, as with a browser controller stuck starting.
+			if err := s.recoverBrowserControl(); err != nil {
+				return err
+			}
 		}
 		return s.hookStartEnv(true)
 	})

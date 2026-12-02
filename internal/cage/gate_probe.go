@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
@@ -133,6 +132,17 @@ var (
 	ErrInterfaceDialRefused = errors.New("proxy core dial refused by the host interface")
 )
 
+// ExitProbeTransient reports whether an exit probe failed only because every
+// request timed out, with nothing but timeouts in the core's dial log
+// meanwhile. The live monitor may take such a sample again within the network
+// lease it already holds. Every other failure, such as a node that refused,
+// failed authentication or closed the connection, is definite: the gate
+// closes at once. Each return in probeExitIPServices that reports a timeout
+// must keep this true; nothing else may.
+func ExitProbeTransient(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
 type exitProbeStageTiming struct {
 	stage      string
 	dialMS     int64
@@ -237,8 +247,8 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return "", usererror.Wrap("通过所选代理查询出口 IP", ctx.Err(), "外网保持关闭。")
 	}
-	failure, logged := coreDialFailure(probeStarted)
-	if logged && allHandshakeUnanswered {
+	failure, onlyCoreTimeouts := coreDialFailure(probeStarted)
+	if failure != nil && allHandshakeUnanswered {
 		// The core never reached the node, so the tunnel carried nothing to a
 		// target site: the timeout or EOF each service saw in its handshake is
 		// a consequence, and what they suggest would not help. The core log is
@@ -247,7 +257,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if selected, _ := ctx.Value(selectedRouteProbe{}).(bool); !selected {
 			failure.Hop = ""
 		}
-		return "", dialFailureError(failure, reported, "外网保持关闭。")
+		return "", dialFailureError(failure, reported, "外网保持关闭。", allTimedOut && onlyCoreTimeouts)
 	}
 	if allSchemeMismatch {
 		// A plain HTTP answer proves the node is reachable, so the
@@ -269,11 +279,11 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// connectivity address has a handshake problem.
 		if reachability != "" && ctx.Err() == nil {
 			if reached, _ := proxyReaches(ctx, client, reachability); !reached {
-				if diagnostics.Default() != nil && !logged {
+				if diagnostics.Default() != nil && failure == nil {
 					// The core logs every node it cannot reach, and it logged
 					// none during this probe: the node most likely took the
 					// connection and closed it without carrying anything.
-					return "", usererror.Coded("node.forward.closed", "经代理节点转发请求", strings.Join(reported, "；"), "连通性检查地址同样没有应答，而代理核心没有记录到连接节点失败：节点很可能接受了连接，却没有转发数据。常见于节点的密码、UUID、加密方式或传输设置与服务端不一致，或服务商已停用该节点；请更新订阅或核对节点配置后重新导入并应用，或切换节点。"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
+					return "", usererror.Coded("node.forward.closed", "经代理节点转发请求", strings.Join(reported, "；"), "连通性检查地址同样没有应答，而代理核心没有记录到连接节点失败：节点很可能接受了连接，却没有转发数据。常见于节点的密码、UUID、加密方式或传输设置与服务端不一致，或服务商已停用该节点；REALITY 节点缺少 client-fingerprint，或 client-fingerprint、public-key、short-id 与服务端不一致时也会这样，可在节点 YAML 中添加 client-fingerprint: chrome 并核对 REALITY 参数。请更新订阅或核对节点配置后重新导入并应用，或切换节点。"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
 				}
 				return "", usererror.New("代理节点无法连通", strings.Join(reported, "；"), "通过所选代理访问连通性检查地址也未成功，节点可能无法连通；请检查节点地址、端口、账号密码以及本机到节点的网络，或切换节点；"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
 			}
@@ -312,51 +322,58 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 
 // coreDialFailure returns why the managed proxy core could not reach a node
 // since the probe started: the failure it logged most often, the earliest one
-// among equals, and its hop when every record of it names the same one.
-func coreDialFailure(since time.Time) (managedproxy.DialFailure, bool) {
+// among equals, and its hop when every record of it names the same one. It
+// names a domain server only when every record of it does.
+// onlyTimeouts requires every classified failure in that window to be a timeout.
+func coreDialFailure(since time.Time) (failure *managedproxy.DialFailure, onlyTimeouts bool) {
 	store := diagnostics.Default()
 	if store == nil {
-		return managedproxy.DialFailure{}, false
+		return nil, false
 	}
 	events, err := store.EventsSince(since, "proxy")
 	if err != nil {
-		return managedproxy.DialFailure{}, false
+		return nil, false
 	}
 	type kind struct{ stage, cause string }
-	counts, hops := map[kind]int{}, map[kind]map[string]bool{}
+	counts, hops, ips := map[kind]int{}, map[kind]map[string]bool{}, map[kind]bool{}
 	var most kind
+	onlyTimeouts = true
 	for _, event := range events {
 		failure, ok := managedproxy.ParseDialFailure(event.Message)
 		if !ok {
 			continue
 		}
 		k := kind{failure.Stage, failure.Cause}
+		if failure.Cause != "timeout" {
+			onlyTimeouts = false
+		}
 		if hops[k] == nil {
 			hops[k] = map[string]bool{}
 		}
 		counts[k]++
 		hops[k][failure.Hop] = true
+		ips[k] = ips[k] || !failure.DomainServer
 		if counts[k] > counts[most] {
 			most = k
 		}
 	}
 	if counts[most] == 0 {
-		return managedproxy.DialFailure{}, false
+		return nil, false
 	}
-	failure := managedproxy.DialFailure{Stage: most.stage, Cause: most.cause}
+	failure = &managedproxy.DialFailure{Stage: most.stage, Cause: most.cause, DomainServer: !ips[most]}
 	if len(hops[most]) == 1 {
 		for hop := range hops[most] {
 			failure.Hop = hop
 		}
 	}
-	return failure, true
+	return failure, onlyTimeouts
 }
 
 // dialFailureError says at which step the core was stopped, in the words of
 // that step: what to check differs for each, and none of them is helped by
 // what a failed handshake with the target site would suggest. closed ends the
 // message with what the failure means for the check that met it.
-func dialFailureError(failure managedproxy.DialFailure, reported []string, closed string) error {
+func dialFailureError(failure *managedproxy.DialFailure, reported []string, closed string, probeTimedOut bool) error {
 	node := "代理节点"
 	switch failure.Hop {
 	case managedproxy.RouteHopSingle:
@@ -408,6 +425,12 @@ func dialFailureError(failure managedproxy.DialFailure, reported []string, close
 			reason = "连接" + node + "超时，它的端口没有应答"
 			next = "本机到该节点的网络不通，或节点已下线；请检查本机网络以及该节点的地址和端口，或切换节点。" + closed
 		}
+		if failure.DomainServer && (failure.Cause == "unreachable" || failure.Cause == "timeout") {
+			// The core dials an address only after the name resolved, so
+			// the address it was given is the one that cannot be reached.
+			reason += "；节点域名已解析成功，但解析到的地址经本机网卡不可达"
+			next = "节点 DNS 可能返回了本机无法连通的地址，常见于服务商的网关域名需由指定 DNS 解析；可在“设置 → 网络与代理 → 加密 DNS → 节点域名解析”中改用能返回可达地址的 DoH（订阅自带节点 DNS 时以订阅为准），或向服务商确认网关地址。" + next
+		}
 	default:
 		action, cause = "与代理节点握手", ErrProxyHandshakeFailed
 		switch failure.Cause {
@@ -441,12 +464,16 @@ func dialFailureError(failure managedproxy.DialFailure, reported []string, close
 	if len(reported) > 0 {
 		reason += "；" + strings.Join(reported, "；")
 	}
+	if probeTimedOut {
+		// ExitProbeTransient: the live monitor may retry within its existing
+		// lease. Keep the diagnostic code and message specific to the node.
+		cause = errors.Join(cause, context.DeadlineExceeded)
+	}
 	return usererror.Coded("node."+failure.Stage+"."+failure.Cause, action, reason, next, cause)
 }
 
 func connectionInterrupted(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || usererror.ConnectionReset(err)
 }
 
 // coreInterfaceDialRefused reports whether the managed proxy core logged a
@@ -788,10 +815,10 @@ func diagnosticProbeReason(err error) string {
 		return "tls_timeout"
 	case errors.Is(err, ErrTLSHandshakeFailed):
 		return "tls_handshake"
-	case errors.Is(err, ErrExitProbeTimeout), errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
 	case errors.Is(err, ErrProxyConnectFailed):
 		return "proxy_connect"
+	case errors.Is(err, ErrExitProbeTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
 	default:
 		return "probe_failed"
 	}

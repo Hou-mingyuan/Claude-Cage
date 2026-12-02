@@ -47,7 +47,7 @@ import { TERMINAL_LIMIT, liveTerminalCount } from "./session-order.mjs";
 import { InitializationGate } from "./initialization";
 import { ProjectRecovery } from "./project-recovery";
 import { DesktopPanes, useAccountDesktops } from "./account-desktops";
-import { desktopTitle, fallbackDesktopInstance } from "./account-desktop-state.mjs";
+import { desktopTitle, fallbackDesktopInstance, workbenchYieldsClipboard } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, AccountGate, useAccount } from "./account";
@@ -351,6 +351,7 @@ function App() {
   const hostPlugins = useHostPlugins(pluginsAvailable && (pluginSidebar || managementPage === "plugins" ? true : "light"));
   const pages = pluginPages(hostPlugins);
   const openPage = pages.find(page => page.key === pluginView);
+  const pluginDesktopOpen = managementPage === "plugin-view" && openPage?.kind === "desktop-app";
   const floatingPages = floatingPluginViews
     .map(key => pages.find(page => page.key === key && page.floating))
     .filter(Boolean);
@@ -402,8 +403,10 @@ function App() {
       api("/browser/activate", { id: mixedBrowserId }).catch(error => setToast(error.message));
   }, [mixedBrowserId, status?.ready, browser.active]);
   const accountLogin = useRef("");
+  const accountBrowserLogin = useRef("");
   const tabsBeforeLogin = useRef("");
   const [enrollmentID, setEnrollmentID] = useState("");
+  const [enrollmentAccountID, setEnrollmentAccountID] = useState("");
   const lastHostCLIFocus = useRef("");
   const terminalAccounts = [...new Set(tabs.map(t=>t.claude_account_id).filter(Boolean))].sort().join(",");
   useEffect(() => {
@@ -554,10 +557,11 @@ function App() {
     }
   };
   const clipboardConnection = getClientContext().connection_id;
+  const clipboardYielded = workbenchYieldsClipboard({ accountDesktopShown: viewingAccountDesktop, managementPage, page: openPage, pluginDesktopRunning });
   const clipboardRef = useRef(null);
   const accountDesktopControl = useRef(null);
   useEffect(() => {
-    if (!status?.ready || viewingAccountDesktop || !nativeAvailable()) return;
+    if (!status?.ready || clipboardYielded || !nativeAvailable()) return;
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL("/clipboard")), native,
       onStatus: setToast,
@@ -567,7 +571,7 @@ function App() {
     clipboardRef.current = clipboard;
     window.cageSyncClipboard = () => clipboard.sync();
     return () => { clipboardRef.current = null; clipboard.dispose(); delete window.cageSyncClipboard; };
-  }, [status?.ready, viewingAccountDesktop, clipboardConnection]);
+  }, [status?.ready, clipboardYielded, clipboardConnection]);
   useEffect(() => {
     clipboardRef.current?.setVisible(windowVisible);
   }, [windowVisible]);
@@ -777,14 +781,24 @@ function App() {
       claudeProfiles.load();
     }
   };
-  const authorizeAccount = async (id, proxyNode) => {
+  const openAccountBrowser = async (profile) => {
+    const entry = profile.account_id ? profile : profile.browser_profile
+      ? { ...profile, id: profile.desktop_instance_id, account_id: profile.id }
+      : await api("/claude-account-browsers", { account_id: profile.id });
+    return accountDesktops.act(entry, "browser");
+  };
+  const cancelAccountLogin = () => api("/terminals/" + enrollmentID, undefined, "DELETE");
+  const authorizeAccount = async (id, proxyNode, browserProfile = false) => {
     browserDismissed.current = false;
     const result = await api("/terminals", {
       kind: "claude-login", background_login: true,
       ...(id ? { claude_account_id: id } : { login_proxy_node: proxyNode || "" }),
     });
     accountLogin.current = result.id;
+    accountBrowserLogin.current = browserProfile ? result.id : "";
     setEnrollmentID(result.id);
+    setEnrollmentAccountID(result.claude_account_id || "");
+    if (browserProfile) return result.id;
     const tab = browserSnapshot.current?.tabs?.find(t => t.id === browserSnapshot.current.active && t.login);
     if (tab) showBrowserResult(tab);
     return result.id;
@@ -1058,11 +1072,15 @@ function App() {
           if (enrollment) {
             accountLogin.current = enrollment.id;
             setEnrollmentID(enrollment.id);
+            setEnrollmentAccountID(enrollment.claude_account_id || "");
           } else if (accountLogin.current) {
+            const usingAccountBrowser = accountBrowserLogin.current === accountLogin.current;
             accountLogin.current = "";
+            accountBrowserLogin.current = "";
             setEnrollmentID("");
+            setEnrollmentAccountID("");
             void claudeProfiles.load();
-            if (tabsBeforeLogin.current === activeRef.current) setManagementPage("claude-accounts");
+            if (!usingAccountBrowser && tabsBeforeLogin.current === activeRef.current) setManagementPage("claude-accounts");
             tabsBeforeLogin.current = "";
           }
           const all = [
@@ -1101,7 +1119,16 @@ function App() {
           const focus = next.host_cli_browser;
           if (focus?.id && focus.id !== lastHostCLIFocus.current) {
             const tab = b.tabs.find(item => focus.tab ? item.id === focus.tab : item.id === b.active && item.login);
-            if (tab) {
+            if (focus.desktop_instance_id) {
+              const desktops = notificationViewRef.current.accountDesktops;
+              const catalog = await desktops.refresh(true);
+              const entry = catalog?.instances?.find(item => item.id === focus.desktop_instance_id);
+              if (live && entry?.running && await desktops.act(entry, "focus")) {
+                lastHostCLIFocus.current = focus.id;
+                accountBrowserLogin.current = enrollment?.id || "";
+                setSettingsOpen(false);
+              }
+            } else if (tab) {
               lastHostCLIFocus.current = focus.id;
               browserDismissed.current = false;
               setSettingsOpen(false);
@@ -1631,7 +1658,7 @@ function App() {
   const claudeLabels = new Map(claudeProfiles.accounts?.map((account) => [account.id, account.label || account.email]));
   const claudeNumbers = new Map(claudeProfiles.accounts?.map(account => [account.id, account.number]));
   const terminalAccountName = (tab) => claudeLabels.get(tab.claude_account_id) ||
-    (tab.terminalKind === "claude-login" ? "新账号登录" : tab.claude_account_id ? "Claude 账号" : "");
+    (tab.terminalKind === "claude-login" ? tr("新账号登录") : tab.claude_account_id ? tr("Claude 账号") : "");
   const displayTabs = orderedTabs(tabs, metadata).map((tab) =>
     tab.claude_account_id || tab.terminalKind === "claude-login" ? { ...tab,
       claudeLabel: terminalAccountName(tab), claudeAccountNumber: claudeNumbers.get(tab.claude_account_id) } : tab);
@@ -1860,7 +1887,7 @@ function App() {
               <p>
                 <LoaderCircle size={16} className="spin" />{" "}
                 {status?.job?.running
-                  ? tr(status.job.message)
+                  ? localizeBackendMessage(status.job.message, tr)
                   : tr("正在确认环境已停止…")}
               </p>
             )}
@@ -2097,17 +2124,15 @@ function App() {
           )}
           {managementPage && (
             <main className="management-page" aria-labelledby={managementPage + "-title"}>
-              {!(managementPage === "plugin-view" && openPage?.kind === "desktop-app") && (
+              {!pluginDesktopOpen && (
                 <header className="chrome management-header">
                   {sidebarButton()}
                   <h1 id={managementPage + "-title"} tabIndex={-1}>{managementPage === "tailscale" ? "Tailscale" : managementPage === "plugins" && pluginPage ? pluginPageTitle(hostPlugins, pluginPage) : managementPage === "plugin-view" ? openPage?.title || tr("插件页面") : tr("Claude 账号管理")}</h1>
                 </header>
               )}
               <div className="management-content">
-                {managementPage === "plugin-view" && openPage?.kind === "desktop-app" ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
+                {pluginDesktopOpen ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
                   titleId={managementPage + "-title"}
-                  sidebarCollapsed={sidebarCollapsed}
-                  onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
                   autoStart={!pluginDesktopStopped[openPage.key]}
                   refreshSignal={pluginDesktopSignal}
                   onRunningChange={(isRunning) => handlePluginDesktopRunning(openPage.key, isRunning)}
@@ -2128,7 +2153,7 @@ function App() {
                     await action("/tailscale/install", {});
                   }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} desktopNetwork={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
                   running={status.vm_running} environmentBusy={busy || storageRecovery}
-                  login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={() => api("/terminals/"+enrollmentID, undefined, "DELETE")} />}
+                  login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={cancelAccountLogin} openAccountBrowser={openAccountBrowser} />}
               </div>
             </main>
           )}
@@ -2142,6 +2167,11 @@ function App() {
             {!storageRecovery && desktopOpen && accountDesktops.panes.length>0 && <DesktopPanes
               ref={accountDesktopControl}
               model={accountDesktops}
+              proxySources={proxy?.sources || []}
+              authorizeAccount={authorizeAccount}
+              enrollmentID={enrollmentID}
+              enrollmentAccountID={enrollmentAccountID}
+              cancelLogin={cancelAccountLogin}
               ready={Boolean(status.ready)}
               visible={!settingsOpen && !managementPage}
               windowVisible={windowVisible}
@@ -2152,8 +2182,6 @@ function App() {
               onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }}
               onStatus={notify}
               onFallback={(text, message) => setTransfer({ text, message })}
-              sidebarCollapsed={sidebarCollapsed}
-              onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
             />}
             {!storageRecovery && desktopOpen && !accountDesktops.panes.length && <ClaudeDesktop
               uploads={desktopFiles.uploads}
@@ -2161,8 +2189,6 @@ function App() {
               status={status} visible={!settingsOpen && !managementPage} remoteRef={remote}
               onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })}
               onDetails={() => setDetails(true)}
-              sidebarCollapsed={sidebarCollapsed}
-              onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
               refreshSignal={defaultDesktopSignal}
               autoStart={!defaultDesktopStopped}
               onRunningChange={handleDefaultDesktopRunning}
@@ -2228,9 +2254,17 @@ function App() {
                         <TerminalView
                           session={{ ...tab, id: tab.sessionId, paused: !tab.closed && cliSessions.sessions.some(s => s.id === tab.cli_session_id && s.paused) }}
                           onContinued={cliSessions.continued}
-                          onLoginTab={result => showBrowserResult({
-                            id: result.id, kind: "web", login: true, incognito: result.incognito !== false, title: "账号授权",
-                          })}
+                          onLoginTab={async (result) => {
+                            if (result.desktop_instance_id) {
+                              const catalog = await accountDesktops.refresh(true);
+                              const entry = catalog?.instances?.find(item => item.id === result.desktop_instance_id);
+                              if (entry) await accountDesktops.act(entry, "focus");
+                              return;
+                            }
+                            showBrowserResult({
+                              id: result.id, kind: "web", login: true, incognito: result.incognito !== false, title: "账号授权",
+                            });
+                          }}
                           onControls={(control) =>
                             control
                               ? terminalControls.current.set(tab.id, control)
@@ -2441,6 +2475,9 @@ function App() {
             )}
           </main>
           <footer className="status-bar">
+            {sidebarCollapsed && (pluginDesktopOpen || (!managementPage && desktopOpen && !storageRecovery)) && (
+              <span className="desktop-sidebar-reveal" title={tr("展开侧栏")}>{sidebarButton()}</span>
+            )}
             {sidebarCollapsed && <AppUpdateButton updates={appUpdates} />}
             <button onClick={() => setSafetyOpen(true)} title={tr("网络与隔离检查")}>
               <EnvironmentShield

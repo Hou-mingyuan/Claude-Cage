@@ -173,6 +173,22 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro RequireFullLanguagePowerShell
+  ; installation-files.ps1 needs .NET calls and Add-Type. A WDAC or AppLocker
+  ; policy that locks PowerShell to ConstrainedLanguage stops it before it runs.
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ExecutionContext.SessionState.LanguageMode"'
+  Pop $0
+  Pop $1
+  StrCpy $1 $1 12
+  ${If} $0 == 0
+  ${AndIf} $1 != "FullLanguage"
+    SetErrorLevel 2
+    ; The status line shows one line and cuts this text short.
+    MessageBox MB_ICONSTOP "$(CageSetupPowerShellPolicy)" /SD IDOK
+    Abort "$(CageSetupPowerShellPolicy)"
+  ${EndIf}
+!macroend
+
 !macro AcquireFolderInstallationMutex
   ; Cage's launch guard checks this lock for its own folder only, so an
   ; installer another account runs for its folder does not keep Cage closed.
@@ -262,6 +278,8 @@ Function ShortcutOptionsLeave
   ${NSD_GetState} $StartMenuShortcutsControl $StartMenuShortcuts
 FunctionEnd
 
+!include "CageInstallerDirectory.nsh"
+
 Function SetDefaultInstallDirectory
   ${If} $CageInstallDirectory != ""
     StrCpy $INSTDIR $CageInstallDirectory
@@ -275,7 +293,7 @@ Function SetDefaultInstallDirectory
   ${EndIf}
   System::Call 'kernel32::GetDriveTypeW(w "D:\") i .r0'
   ${If} $0 == 3
-    StrCpy $INSTDIR "D:\Cage"
+    !insertmacro PreferWritableInstallParent "D:\" "D:\Cage"
   ${EndIf}
 FunctionEnd
 
@@ -412,6 +430,27 @@ Function CheckDestination
     ClearErrors
 FunctionEnd
 
+; Only discard the staged payload once the helper confirms rollback is complete.
+; Preserve both exit codes and the first failure's diagnostic on a double failure.
+Function FinishCancelledUpgrade
+  StrCpy $2 ""
+  ${If} $DiagnosticFile != ""
+    StrCpy $2 '-Diagnostics "$DiagnosticFile.complete.json"'
+  ${EndIf}
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $2'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+  ${OrIf} ${FileExists} "$TransactionRecord"
+    DetailPrint "$1"
+    StrCpy $HelperExit "$HelperExit/complete:$0"
+    !insertmacro InstallPhase "completing_cancelled_upgrade"
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail12)"
+  ${EndIf}
+  RMDir /r "$StageDir"
+FunctionEnd
+
 Function RestorePreservedFiles
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation restore -Target "$BackupDir" -Source "$StageDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
   Pop $0
@@ -442,21 +481,49 @@ FunctionEnd
 Section "Cage" Main
   !insertmacro InstallPhase "acquiring_installation_lock"
   !insertmacro AcquireInstallationMutex
+  !insertmacro InstallPhase "checking_powershell_language"
+  !insertmacro RequireFullLanguagePowerShell
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=installation-files.ps1 "installation-files.ps1"
+  File /oname=verified-file-deletion.cs "verified-file-deletion.cs"
+  ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
+  ; managed compiler reference from the plugin working directory.
+  SetOutPath "$TEMP"
   StrCpy $TransactionRecord "$INSTDIR.cage-installation.json"
   ${If} ${FileExists} "$TransactionRecord"
-    SetErrorLevel 2
-    Abort "$(CageSetupDetail5)"
+    !insertmacro InstallPhase "recovering_previous_installation"
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation recover-rollback -Target "$INSTDIR" $DiagnosticArguments'
+    Pop $0
+    Pop $1
+    StrCpy $HelperExit $0
+    Call WriteInstallDiagnostic
+    ${If} $0 != 0
+      DetailPrint "$1"
+      SetErrorLevel 2
+      Abort "$(CageSetupDetail5)"
+    ${EndIf}
   ${EndIf}
   !insertmacro InstallPhase "checking_destination"
   Call CheckDestination
   ${GetParent} "$INSTDIR" $0
-  CreateDirectory "$0"
-  GetTempFileName $StageDir "$0"
-  Delete "$StageDir"
-  CreateDirectory "$StageDir"
-  !insertmacro InstallPhase "unpacking_application"
-  SetOutPath "$StageDir"
+  !insertmacro InstallPhase "creating_staging_directory"
+  CreateDirectory "$0\"
+  !insertmacro CreateCageStage "$0\" $StageDir
+  ${If} $StageDir == ""
+    StrCpy $HelperExit "cannot_create_staging_directory"
+    SetErrorLevel 2
+    Abort "$(CageSetupStage)"
+  ${EndIf}
   ClearErrors
+  SetOutPath "$StageDir"
+  ${If} ${Errors}
+    RMDir "$StageDir"
+    StrCpy $HelperExit "cannot_enter_staging_directory"
+    SetErrorLevel 2
+    Abort "$(CageSetupStage)"
+  ${EndIf}
+  !insertmacro InstallPhase "unpacking_application"
 !ifdef NSIS_WIN32_MAKENSIS
   File /r "${APP_DIR}\*"
 !else
@@ -501,13 +568,6 @@ Section "Cage" Main
     GetTempFileName $BackupDir "$0"
     Delete "$BackupDir"
   ${EndIf}
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File /oname=installation-files.ps1 "installation-files.ps1"
-  File /oname=verified-file-deletion.cs "verified-file-deletion.cs"
-  ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
-  ; managed compiler reference from the plugin working directory.
-  SetOutPath "$TEMP"
   ; Taken before the second probe below, so a Cage opened after it exits at
   ; launch and one opened earlier is still found by that probe.
   !insertmacro AcquireFolderInstallationMutex
@@ -535,10 +595,7 @@ Section "Cage" Main
     ${If} $BusyImage != ""
       StrCpy $HelperExit "application_file_in_use"
       Call WriteInstallDiagnostic
-      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
-      Pop $0
-      Pop $1
-      RMDir /r "$StageDir"
+      Call FinishCancelledUpgrade
       SetErrorLevel 2
       Abort "$(CageSetupStop)"
     ${EndIf}
@@ -552,10 +609,7 @@ Section "Cage" Main
     Call WriteInstallDiagnostic
     ${If} $0 != 0
       DetailPrint "$1"
-      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
-      Pop $0
-      Pop $1
-      RMDir /r "$StageDir"
+      Call FinishCancelledUpgrade
       SetErrorLevel 2
       Abort "$(CageSetupBusyFiles)"
     ${EndIf}
@@ -742,6 +796,8 @@ Section "Uninstall"
   ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
   ; managed compiler reference from the plugin working directory.
   SetOutPath "$TEMP"
+  !insertmacro UninstallPhase "checking_powershell_language"
+  !insertmacro RequireFullLanguagePowerShell
   !insertmacro AcquireFolderInstallationMutex
   !insertmacro UninstallPhase "removing_owned_files"
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation uninstall -Target "$INSTDIR" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'

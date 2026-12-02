@@ -22,7 +22,7 @@ DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All
 ## 安装并开始工作
 
 1. 在[项目主页](https://claude-cage.com/#download)点击“下载应用”并选择 Windows，核对对应发行条目的 `SHA256SUMS`。签名安装包名为 `Cage-<版本>-windows-amd64-setup.exe`；单独标明未签名的开发预览包名为 `Cage-<版本>-windows-amd64-setup-unsigned.exe`。未签名包可能触发未知发布者提示，需手动安装和更新。
-2. 运行安装程序，选择安装位置。首次安装时，默认选择本地 D 盘的 `D:\Cage`；没有本地 D 盘时使用当前用户的 `%LOCALAPPDATA%\Programs\Cage`。已有安装沿用原目录，也可以手动选择其他位置。安装器随附 .NET 桌面运行组件、WebView2 安装程序、QEMU、OpenSSH 客户端和代理核心，无需另装 Go、Node.js 或 Clash。
+2. 运行安装程序，选择安装位置。首次安装时，如果本地固定 D 盘根目录可创建暂存目录，默认选择 `D:\Cage`；否则使用当前用户的 `%LOCALAPPDATA%\Programs\Cage`。已有安装沿用原目录，也可以手动选择其他位置。安装器随附 .NET 桌面运行组件、WebView2 安装程序、QEMU、OpenSSH 客户端和代理核心，无需另装 Go、Node.js 或 Clash。
 3. 在“快捷方式”页选择“添加桌面快捷方式”和“添加到开始菜单”。首次安装默认勾选两项，覆盖安装沿用上次选择，旧安装按已有快捷方式恢复选择。卸载会清理 Cage 创建的快捷方式。
 4. 从选中的快捷方式启动 Cage。如果 C 盘空间有限，在初始化界面的“存储目录”中选择其他磁盘的专用空文件夹，再导入代理并启动环境；已有环境也可以从设置迁移。见[选盘与迁移步骤](getting-started.md#选择环境存储位置)。
 
@@ -66,6 +66,7 @@ Cage 支持含中文的安装目录。启动时优先读取随附 QEMU 的 UEFI 
 
 - 提示虚拟化不可用：检查 BIOS/UEFI 的虚拟化开关及 Windows 虚拟机监控程序平台，重启后再试。远程或嵌套虚拟机还需要外层宿主允许嵌套虚拟化。
 - 功能已启用但提示虚拟机监控程序没有运行：Cage 会读取 Windows 为本次启动记录的 `hypervisorlaunchtype`。显示为 Off 时，启动项禁止了虚拟机监控程序，启用 Windows 功能不会改变这一设置；显示“未能检查”时，可在管理员终端运行只读命令 `bcdedit /enum`，查看当前启动项中的 `hypervisorlaunchtype`。值为 Off 时由管理员运行 `bcdedit /set hypervisorlaunchtype auto`，重启电脑后再在 Cage 中重新检测；修改只在下次启动后生效，重启前检测结果不会变化。Cage 不会修改启动设置。
+- 安装、更新或卸载提示 PowerShell 受限语言模式（ConstrainedLanguage）：WDAC 或 AppLocker 策略限制了 Windows PowerShell，安装器所需的脚本无法运行，与文件夹权限无关。可在 PowerShell 运行 `$ExecutionContext.SessionState.LanguageMode` 核对，请由设备管理员调整策略后重试。
 - 提示缺少 WebView2：重新运行完整安装程序。不要从第三方站点下载同名 DLL。
 - 提示 Windows 应用程序控制或签名校验阻止了 QEMU：检查 Windows 安全中心和 CodeIntegrity/Operational 事件。使用带可信签名的完整发布包，保留原来的环境存储位置和虚拟磁盘。
 - 工作台能打开，环境不能联网：检查 Cage 内是否已选择节点及网络检查结果。Windows 浏览器能联网不表示 Cage 节点已配置。
