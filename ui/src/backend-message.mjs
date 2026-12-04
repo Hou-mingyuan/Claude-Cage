@@ -40,7 +40,36 @@ const deviceValueMessages = [
   ["虚拟 GPU 驱动：", "虚拟 GPU 驱动：{0}"],
 ];
 
+const memorySnapshot = "本次瞬时采样：可用物理内存 {0}，系统提交余量（提交上限减已提交量）{1}";
+
+// Codes of the browser's SSH connection failures (internal/workbench/
+// browser_ssh.go). Each is translated once as a whole message, whatever
+// operation failed; see the coded failure rule in localizeBackendMessage.
+export const browserSSHFailureCodes = [
+  "browser.ssh.forward",
+  "browser.ssh.host_key",
+  "browser.ssh.auth",
+  "browser.ssh.refused",
+  "browser.ssh.timeout",
+  "browser.ssh.unreachable",
+  "browser.ssh.handshake",
+  "browser.ssh.interrupted",
+  "browser.ssh.config",
+  "browser.ssh.failed",
+];
+
 export const backendMessageKeys = [
+  ...browserSSHFailureCodes,
+  "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
+  "无法读取客机磁盘用量",
+  "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
+  "清理预览已失效，请重新盘点并选择缓存",
+  "正在执行自动完整重检，通过后恢复联网",
+  "自动重检正在等待当前操作完成",
+  "自动重检正在等待环境就绪",
+  "自动重检正在等待内置代理就绪",
+  "自动重检正在等待内存压力缓解",
+  "自动重检正在等待后台调度",
   "账号出口不可用，请检查节点或确认切换出口。",
   "账号浏览器未能打开，请检查 Chromium 和账号出口。",
   "账号浏览器未能打开页面，请确认配置已打开。",
@@ -52,11 +81,18 @@ export const backendMessageKeys = [
   "请关闭占用内存的应用，或在“计算资源”中调低内存上限后重试。",
   "Windows 可用物理内存不足 3 GiB",
   "请关闭占用内存的应用，释放内存后重试。",
+  "Windows 系统提交余量不足 3 GiB",
+  memorySnapshot,
+  "提交余量是系统提交上限减已提交量的瞬时采样，与可用物理内存分开计算，本次数值见操作详情。请关闭占用内存的应用以释放提交额度，或使用系统管理大小的页面文件后重试。",
+  "可用物理内存和 Windows 系统提交余量都可能不足，且随时变化。请关闭占用内存的应用以释放内存和提交额度，或在“计算资源”中调低内存上限；提交余量持续偏低时，可改用系统管理大小的页面文件。",
+  "环境存储目录已不存在，请选择一个还在的本地文件夹后再启动",
   "该账号命令名已被使用，请选择其他名称",
   "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。",
   ...desktopProgressMessages.map(([, key]) => key),
   "Claude 账号登录",
   signInHistoryHint,
+  "本次登录未完成。",
+  "未能确认 Claude 登录状态，请重新检查账号",
   // Manual update notices returned by the desktop launcher.
   "Linux 版本使用系统安装包更新。请保存工作、停止环境并退出 Cage，再安装新版 .deb；用户数据会保留。",
   "轻量客户端使用独立安装包更新。退出客户端后更换程序；连接配置会保留，云端任务继续运行。",
@@ -366,6 +402,8 @@ export const backendMessageKeys = [
   "文件尚未下载完成或已不可用",
   "所选本机扩展已不可用，请刷新清单",
   "Claude Desktop 尚未启动",
+  "Claude Code 正在安装或更新，请等待完成后重试",
+  "未找到官方 Claude Code CLI，请先在环境中安装后重试",
   "至少保留一个 Desktop 实例，不能删除最后一个",
   "默认 Desktop 已删除，请从实例列表打开其他 Desktop",
 ];
@@ -410,9 +448,13 @@ export function localizeBackendMessage(message, localize = translate) {
   }
 
   let m;
+  if ((m = trimmed.match(/^(Windows (?:可用物理内存|系统提交余量)不足 3 GiB)（本次瞬时采样：可用物理内存 ([\d.]+ GiB|未知)，系统提交余量（提交上限减已提交量）([\d.]+ GiB|未知)）$/))) {
+    const detail = translateTemplate(localize, memorySnapshot, localize(m[2]), localize(m[3]));
+    return detail ? `${localize(m[1])} (${detail})` : trimmed;
+  }
   // A failure that carries a code is translated as a whole under that code;
   // the code stays visible, as it names the failure in any language.
-  if ((m = trimmed.match(/（代码 ([a-z0-9]+(?:[.-][a-z0-9]+)*)）$/))) {
+  if ((m = trimmed.match(/（代码 ([a-z0-9_]+(?:[.-][a-z0-9_]+)*)）$/))) {
     const coded = translateTemplate(localize, m[1]);
     if (coded) return `${coded} (${m[1]})`;
   }

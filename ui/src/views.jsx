@@ -34,7 +34,7 @@ import { useTranslation, translate } from "./interface-language.mjs";
 const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
 
 export const RemoteView = forwardRef(function RemoteView(
-  { visible, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1 },
+  { visible, retainWhileHidden = false, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1 },
   ref,
 ) {
   const windowVisible = useWindowVisibility();
@@ -49,23 +49,36 @@ export const RemoteView = forwardRef(function RemoteView(
   const [connection, setConnection] = useState("connecting"),
     [attempt, setAttempt] = useState(0),
     [sizeError, setSizeError] = useState(false);
+  const [warm, setWarm] = useState(false);
+  const retain = retainWhileHidden && windowVisible && connection === "connected";
+  const streamWanted = screenVisible || (retain && warm);
+  useEffect(() => {
+    if (!retain) { setWarm(false); return; }
+    if (screenVisible) { setWarm(true); return; }
+    const timeout = setTimeout(() => setWarm(false), 2000);
+    return () => clearTimeout(timeout);
+  }, [retain, screenVisible]);
+  useEffect(() => {
+    if (!screenVisible) input.current?.deactivate();
+    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+  }, [screenVisible]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
-    focus: () => rfb.current?.focus(),
+    focus: () => screenVisible && rfb.current?.focus(),
     edit: (action) =>
-      input.current?.focused()
+      screenVisible && input.current?.focused()
         ? input.current?.edit(action)
         : false,
-    copy: () => input.current?.copy(),
-    receiveCopy: (value) => input.current?.receiveCopy(value),
-    paste: () => input.current?.readAndPaste(),
-    pasteText: (text) => input.current?.paste(text),
+    copy: () => screenVisible && input.current?.copy(),
+    receiveCopy: (value) => screenVisible && input.current?.receiveCopy(value),
+    paste: () => screenVisible && input.current?.readAndPaste(),
+    pasteText: (text) => screenVisible && input.current?.paste(text),
     transfer: () =>
-      onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
+      screenVisible && onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
   }));
   useEffect(() => {
-    if (!screenVisible) return;
+    if (!streamWanted) return;
     const container = box.current;
     if (!container) return;
     let disposed = false,
@@ -235,7 +248,7 @@ export const RemoteView = forwardRef(function RemoteView(
       client?.disconnect();
       rfb.current = null;
     };
-  }, [attempt, screenVisible, desktop]);
+  }, [attempt, streamWanted, desktop]);
   useEffect(() => {
     if (focused && screenVisible && connection === "connected") {
       const t = setTimeout(() => { if (!document.activeElement?.closest(".chrome")) rfb.current?.focus(); }, 80);
@@ -252,13 +265,16 @@ export const RemoteView = forwardRef(function RemoteView(
         </div>
       )}
       {connection !== "connected" && (
+        // Once an attempt has failed, retries (automatic or from the button)
+        // only spin the icon: the title and button stay put instead of
+        // swapping with "connecting" on every attempt.
         <div className="view-overlay">
           <RefreshCw className={connection === "connecting" ? "spin" : ""} />
           <h3>
-            {connection === "connecting" ? translate("正在连接画面") : translate("画面连接已断开")}
+            {connection === "connecting" && failures.current === 0 ? translate("正在连接画面") : translate("画面连接已断开")}
           </h3>
           <p>{translate("后台任务不会因画面断开而自动结束。")}</p>
-          {connection === "disconnected" && (
+          {(connection === "disconnected" || failures.current > 0) && (
             <button
               className="primary"
               onClick={() => setAttempt((v) => v + 1)}

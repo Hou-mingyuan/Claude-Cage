@@ -7,6 +7,7 @@ import {
   Pencil,
   Power,
   Plus,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
@@ -22,7 +23,7 @@ import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
 import { followDisplaySize } from "./remote-display.mjs";
-import { runtimeSocketURL } from "./client-context.mjs";
+import { isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
@@ -210,6 +211,26 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     await refresh();
     return updated;
   }
+  async function restoreDefault() {
+    if (lock.current) return;
+    await confirm({
+      title: translate("恢复默认 Desktop"),
+      body: translate("旧默认 Desktop 的本机应用资料会归档。恢复后可在电脑上重新登录，再从手机打开默认 Desktop。"),
+      confirm: translate("恢复默认 Desktop"),
+      submit: async () => {
+        if (lock.current) throw new Error(translate("另一个操作仍在进行，请稍候"));
+        lock.current = true;
+        setPending("restore-default");
+        try {
+          await api("/desktop-instances/restore-default", {confirm:true});
+          await refresh();
+        } finally {
+          lock.current = false;
+          setPending("");
+        }
+      },
+    });
+  }
   async function remove(account, anchor = null) {
     if (lock.current) return false;
     const confirmed = await confirm({
@@ -254,6 +275,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     pending,
     act,
     rename,
+    restoreDefault,
     remove,
     refresh,
     clear: () => setPanes([]),
@@ -297,6 +319,12 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
     setCreating(false);
     setAccountID("");
   };
+  const restoreButton = !showDefault && !isRemoteClient() && (
+    <button type="button" className="quiet-button" disabled={disabled || Boolean(pending)}
+      onClick={() => model.restoreDefault()}>
+      {tr("恢复默认 Desktop")}
+    </button>
+  );
   const choose = async () => {
     if (await model.act({ id: accountID }, "start", false, true)) {
       setCreating(false);
@@ -370,6 +398,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
             </div>
           )}
         </div>
+        {creating && canCreate && restoreButton}
         {creating && canCreate && (
           <DesktopCreateForm
             catalog={catalog}
@@ -525,6 +554,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
                 <Plus size={16} />
                 {tr("新建 Desktop")}
               </button>
+              {creating && restoreButton}
               {creating && (
                 <DesktopCreateForm
                   catalog={catalog}
@@ -850,6 +880,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     onProjectOpened,
     onStatus,
     onFallback,
+    onDetails,
     proxySources = [],
     authorizeAccount,
     enrollmentID,
@@ -861,6 +892,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   const tr = useTranslation();
   const [focusedID, setFocusedID] = useState("");
   const [closedChooser, setClosedChooser] = useState("");
+  const desktopUpdating = Boolean(status?.job?.running && status.job.kind === "claude-desktop-update");
   const controls = useRef(new Map());
   const setControl = useCallback((id, control) => {
     if (control) controls.current.set(id, control);
@@ -891,72 +923,85 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   const paneUploads = uploads.filter((item) => item.desktop && paneIDs.has(item.desktop));
   const directoryRequest = paneUploads.find((item) => item.directory && item.id !== closedChooser);
   return (
-    <div className="account-desktop-panes">
-      {!nativeAvailable() && <BrowserUploads requests={paneUploads} onStatus={onStatus} />}
-      {directoryRequest && status && (
-        <ProjectDialog
-          key={directoryRequest.id}
-          status={status}
-          activate={false}
-          onClose={() => {
-            setClosedChooser(directoryRequest.id);
-            void api("/input/files/cancel", {
-              target: "desktop",
-              id: directoryRequest.id,
-              desktop: directoryRequest.desktop,
-            }).catch((e) => onStatus?.(e.message));
-          }}
-          onOpened={async (workspace) => {
-            await api("/input/files/directory", {
-              target: "desktop",
-              id: directoryRequest.id,
-              desktop: directoryRequest.desktop,
-              workspace,
-            });
-            setClosedChooser(directoryRequest.id);
-            await onProjectOpened?.(workspace);
-          }}
-        />
+    <div className="account-desktop-shell">
+      {desktopUpdating && (
+        <div className="desktop-progress" role="status">
+          <RefreshCw size={16} className="spin" />
+          {localizeBackendMessage(status.job.message, tr)}
+          {onDetails && (
+            <button className="text-button" onClick={onDetails}>
+              {tr("查看进度")}
+            </button>
+          )}
+        </div>
       )}
-      {model.panes.map((a) => {
-        const node = a.proxy_node_id && proxySources.flatMap(source => source.nodes).find(item => item.id === a.proxy_node_id);
-        const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
-        const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason));
-        const run = Boolean(model.pending) || !ready;
-        return <DesktopPane
-          key={a.id}
-          account={a}
-          heading={a.browser_profile && <span className="account-browser-heading">
-            <DesktopAccountLabel account={a} />
-            <small title={route}>{tr("账号出口")} · {route}{node?.blocked_reason ? " · " + tr("已绑定节点不可用") : ""}</small>
-          </span> || undefined}
-          headerActions={a.browser_profile && <span className="account-browser-actions">
-            <button disabled={run} onClick={() => model.act(a, "browser")}
-              title={tr("打开账号浏览器")}>{tr("浏览器")}</button>
-            <button disabled={run || blocked} onClick={() => model.act(a, "browser-ip")}
-              title="IP.SB">{tr("查询出口 IP")}</button>
-            <button disabled={run || blocked} onClick={() => model.act(a, "browser-claude")}>claude.ai</button>
-            {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID)}
-              onClick={() => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message))}>{tr("授权 Code")}</button>}
-            {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID)}
-              onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
-            {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
-          </span> || undefined}
-          claudeDesktop={!a.browser_only}
-          ready={ready}
-          visible={visible}
-          windowVisible={windowVisible}
-          focused={activePaneID === a.id}
-          onFocus={() => setFocusedID(a.id)}
-          keyboard={keyboard}
-          systemClipboard={systemClipboard}
-          onStatus={onStatus}
-          onFallback={onFallback}
-          onControl={setControl}
-          busy={Boolean(model.pending)}
-          close={() => model.act(a, "stop")}
-        />;
-      })}
+      <div className="account-desktop-panes">
+        {!nativeAvailable() && <BrowserUploads requests={paneUploads} onStatus={onStatus} />}
+        {directoryRequest && status && (
+          <ProjectDialog
+            key={directoryRequest.id}
+            status={status}
+            activate={false}
+            onClose={() => {
+              setClosedChooser(directoryRequest.id);
+              void api("/input/files/cancel", {
+                target: "desktop",
+                id: directoryRequest.id,
+                desktop: directoryRequest.desktop,
+              }).catch((e) => onStatus?.(e.message));
+            }}
+            onOpened={async (workspace) => {
+              await api("/input/files/directory", {
+                target: "desktop",
+                id: directoryRequest.id,
+                desktop: directoryRequest.desktop,
+                workspace,
+              });
+              setClosedChooser(directoryRequest.id);
+              await onProjectOpened?.(workspace);
+            }}
+          />
+        )}
+        {model.panes.map((a) => {
+          const node = a.proxy_node_id && proxySources.flatMap(source => source.nodes).find(item => item.id === a.proxy_node_id);
+          const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
+          const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
+          const run = Boolean(model.pending) || !ready || desktopUpdating;
+          return <DesktopPane
+            key={a.id}
+            account={a}
+            heading={a.browser_profile && <span className="account-browser-heading">
+              <DesktopAccountLabel account={a} />
+              <small title={route}>{tr("账号出口")} · {route}{node?.blocked_reason || node?.relay_required ? " · " + tr("已绑定节点不可用") : ""}</small>
+            </span> || undefined}
+            headerActions={a.browser_profile && <span className="account-browser-actions">
+              <button disabled={run} onClick={() => model.act(a, "browser")}
+                title={tr("打开账号浏览器")}>{tr("浏览器")}</button>
+              <button disabled={run || blocked} onClick={() => model.act(a, "browser-ip")}
+                title="IP.SB">{tr("查询出口 IP")}</button>
+              <button disabled={run || blocked} onClick={() => model.act(a, "browser-claude")}>claude.ai</button>
+              {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID)}
+                onClick={() => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message))}>{tr("授权 Code")}</button>}
+              {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID)}
+                onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
+              {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
+            </span> || undefined}
+            claudeDesktop={!a.browser_only}
+            ready={ready && !(desktopUpdating && !a.browser_only)}
+            visible={visible}
+            windowVisible={windowVisible}
+            focused={activePaneID === a.id}
+            onFocus={() => setFocusedID(a.id)}
+            keyboard={keyboard}
+            systemClipboard={systemClipboard}
+            onStatus={onStatus}
+            onFallback={onFallback}
+            onControl={setControl}
+            busy={Boolean(model.pending) || desktopUpdating}
+            close={() => model.act(a, "stop")}
+          />;
+        })}
+      </div>
     </div>
   );
 });
