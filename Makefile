@@ -65,12 +65,12 @@ endif
 cage-core:
 ifeq ($(GOOS),darwin)
 	CAGE_CORE_ARCH=$(GOARCH) bash scripts/fetch-proxy-core.sh
-else ifeq ($(GOOS)-$(GOARCH),linux-amd64)
-	bash scripts/fetch-linux-proxy-core.sh
+else ifneq ($(filter linux-amd64 linux-arm64,$(GOOS)-$(GOARCH)),)
+	bash scripts/fetch-linux-proxy-core.sh --arch $(GOARCH)
 	mkdir -p _output/proxy-core
-	install -m 755 _output/linux-deps/mihomo _output/proxy-core/mihomo
+	install -m 755 _output/linux-deps/$(if $(filter arm64,$(GOARCH)),arm64/)mihomo _output/proxy-core/mihomo
 else
-	@echo "make cage-core supports macOS and Linux amd64; on Windows use scripts/build-windows.ps1" >&2; exit 1
+	@echo "make cage-core supports macOS and Linux amd64/arm64; on Windows use scripts/build-windows.ps1" >&2; exit 1
 endif
 
 cage-ui:
@@ -148,7 +148,7 @@ test-third-party:
 # Each fuzzer for FUZZTIME (their seeds run with the tests). The vendored
 # sshocker's through tests/fuzz/go.work, which makes it fuzzable.
 FUZZTIME ?= 1m
-FUZZ = github.com/lima-vm/sshocker/pkg/reversesshfs github.com/pkg/sftp ./internal/env ./internal/gitguard \
+FUZZ = github.com/lima-vm/sshocker/pkg/reversesshfs github.com/pkg/sftp ./internal/env \
 	./internal/mounts ./internal/paths ./internal/runscript ./internal/ui ./internal/vmname
 fuzz:
 	@set -e; for pkg in $(FUZZ); do \

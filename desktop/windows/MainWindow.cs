@@ -234,6 +234,10 @@ internal sealed class MainWindow : Form
         InterfaceLanguage.Text("保存并停止环境后安装重启"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK;
 
     public void RestoreWindow() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); PublishVisibility(); }
+    // Closes this window for a launch on another Win32 desktop, where this one
+    // cannot be shown. The control service and the environment keep running;
+    // an installation in progress keeps its window.
+    public void HandOver() { if (bootstrapping) return; allowQuit = true; Close(); }
     private async Task ReloadWorkbench()
     {
         RestoreWindow();
@@ -309,6 +313,13 @@ internal sealed class MainWindow : Form
         catch (InvalidOperationException) { }
         catch (System.Runtime.InteropServices.COMException) { }
     }
+
+    // One reply path for the success post and the catch. WebMessageReply drops
+    // the message unless !IsDisposed, !web.IsDisposed, and CoreWebView2 != null:
+    // a reload leaves the replacement control undisposed with a null core.
+    private void PostWebMessage(object payload) =>
+        WebMessageReply.Post(web, IsDisposed, JsonSerializer.Serialize(payload));
+
     private void Error(string text)
     {
         _ = Backend.Report(text);
@@ -589,7 +600,7 @@ internal sealed class MainWindow : Form
             if (!Guid.TryParse(id, out _)) return;
             if (completingSmoke)
             {
-                if (!web.IsDisposed) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, error = "自检正在结束，未执行新的原生操作" }));
+                PostWebMessage(new { id, error = "自检正在结束，未执行新的原生操作" });
                 return;
             }
             nativeRequests++; counted = true;
@@ -730,6 +741,7 @@ internal sealed class MainWindow : Form
                     var appReference = request.Text("kind") switch {
                         "source" => "https://github.com/Lee-xeo/Claude-Cage/commits/main",
                         "releases" => "https://github.com/Lee-xeo/Claude-Cage/releases",
+                        "proxy-migration" => "https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/guide/network.md#%E4%BB%8E%E6%9C%AC%E6%9C%BA%E4%BB%A3%E7%90%86%E8%BD%AF%E4%BB%B6%E5%AF%BC%E5%85%A5",
                         _ => throw new InvalidDataException("未知的项目页面")
                     };
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(appReference) { UseShellExecute = true });
@@ -823,6 +835,14 @@ internal sealed class MainWindow : Form
                     result = new { delivered = true, permission = "authorized" };
                     break;
                 }
+                case "focusWindow":
+                    RestoreWindow();
+                    if (!TopMost) { TopMost = true; TopMost = false; }
+                    BringToFront();
+                    Activate();
+                    PublishVisibility();
+                    result = true;
+                    break;
                 case "openNotificationSettings":
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
                     result = true; break;
@@ -835,12 +855,17 @@ internal sealed class MainWindow : Form
                 case "quitNow": result = true; allowQuit = true; BeginInvoke(Close); break;
                 default: throw new InvalidDataException("未知原生操作");
             }
-            if (!web.IsDisposed) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, result }));
+            PostWebMessage(new { id, result });
         }
         catch (Exception error)
         {
             _ = Backend.Report(error.ToString());
-            if (id.Length != 0 && !IsDisposed && !web.IsDisposed) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, error = error.Message }));
+            if (id.Length == 0) return;
+            // Do not touch CoreWebView2 here. A throw from this catch leaves
+            // async void and exits the process; PostWebMessage drops the reply
+            // when the reloaded control has no core, and still must not rethrow.
+            try { PostWebMessage(new { id, error = error.Message }); }
+            catch (Exception nested) { _ = Backend.Report(nested.ToString()); }
         }
         finally { if (counted) nativeRequests--; }
     }

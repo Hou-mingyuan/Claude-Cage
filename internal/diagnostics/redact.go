@@ -48,16 +48,39 @@ const cageFile = `(?:lima\.yaml|setup\.sh|main\.go)`
 const fileLead = `(?:writing|reading|opening) (?:` + cageFile + ` and )*`
 const sourceLead = `panic at `
 
-var hostInMessage = regexp.MustCompile(`\b((?:` + operationLead + `|` + localeLead + `|` + fileLead + `|` + sourceLead + `)?)(` + bareHost + `)`)
+// usererror.Coded closes a message with （代码 <code>）. Dial-failure codes are
+// dotted, so bareHost would mask them. The marker does not start on a word
+// boundary, unlike the leads above, so it has to be its own alternative.
+// The same dotted words without the marker are still hosts.
+const diagnosticLead = `（代码 `
+
+// The 18 codes in docs/guide/network.md, “节点连不上时提示里的代码”.
+// Any other reason, an extra label, or a port remains a host.
+const diagnosticCode = `node\.(?:` +
+	`bind\.(?:interface-missing|address-unavailable|refused)|` +
+	`resolve\.(?:not-found|unavailable)|` +
+	`connect\.(?:refused|timeout|unreachable|reset)|` +
+	`handshake\.(?:reality|ech|certificate|not-tls|rejected|timeout|closed|tls)|` +
+	`forward\.closed)`
+
+var hostInMessage = regexp.MustCompile(`(\b(?:` + operationLead + `|` + localeLead + `|` + fileLead + `|` + sourceLead + `)|` + diagnosticLead + `|\b)(` + bareHost + `)`)
 
 // A filename such as setup.sh can also be an endpoint. Preserve only complete,
 // known diagnostic forms. A port or a further domain label still masks the host.
 var publicDiagnostic = regexp.MustCompile(`^(?:` +
 	operationLead + `(?:network\.check|settings\.probe|proxy\.(?:route|select))|` +
 	localeLead + `(?:C|[a-zA-Z]{2,3}_[a-zA-Z]{2,3})\.UTF-8|` +
-	fileLead + cageFile + `|` + sourceLead + `main\.go:[0-9]+)$`)
+	fileLead + cageFile + `|` +
+	sourceLead + `main\.go:[0-9]+|` +
+	diagnosticLead + diagnosticCode + `)$`)
 
 func Redact(s string) string {
+	return RedactWithPublicNames(s, nil)
+}
+
+// RedactWithPublicNames keeps exact public protocol names in Agent feedback.
+// A URL, a host with a port or an additional domain label is still private.
+func RedactWithPublicNames(s string, names map[string]bool) string {
 	for _, p := range patterns {
 		s = p.re.ReplaceAllString(s, p.replacement)
 	}
@@ -65,7 +88,11 @@ func Redact(s string) string {
 		if publicDiagnostic.MatchString(match) {
 			return match
 		}
-		return hostInMessage.ReplaceAllString(match, "${1}[host]")
+		parts := hostInMessage.FindStringSubmatch(match)
+		if names[strings.TrimSuffix(parts[2], ".")] {
+			return match
+		}
+		return parts[1] + "[host]"
 	})
 	return strings.ToValidUTF8(s, "�")
 }

@@ -100,14 +100,25 @@ func UserLimaHome() string {
 	return userLimaHome
 }
 
+// Environ is os.Environ for a program this process starts. WithLimaAt sets
+// LIMA_HOME and CAGE_LOGICAL_LIMA_HOME for a while, under limaHomeMu: the
+// snapshot is taken under it too, so a program started meanwhile never
+// inherits those passing values.
+func Environ() []string {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	return os.Environ()
+}
+
 // ChildEnv is this process's environment for another agent-vm process. The
 // LIMA_HOME NewLima set is for Lima's packages here only: a child would take
-// it for the user's own and refuse to share it with its VMs.
+// it for the user's own and refuse to share it with its VMs. Like Environ,
+// it never holds the values WithLimaAt sets for a while.
 func ChildEnv() []string {
 	limaHomeMu.Lock()
 	set, user := limaHomeSet, userLimaHome
-	limaHomeMu.Unlock()
 	env := os.Environ()
+	limaHomeMu.Unlock()
 	if set == "" {
 		return env
 	}
@@ -213,23 +224,6 @@ func (l *Lima) inspect(ctx context.Context, name string) (*limatype.Instance, er
 	return inst, err
 }
 
-// InstanceIn is the VM name of the Lima home home. Unlike NewLima it puts
-// LIMA_HOME back: a process that only looks at VMs must not pass home to the
-// programs it starts next, which take it for the user's own Lima home.
-func InstanceIn(ctx context.Context, home, name string) (*Instance, error) {
-	limaHomeMu.Lock()
-	defer limaHomeMu.Unlock()
-	var out *Instance
-	err := withLimaHome(home, func() error {
-		inst, err := (&Lima{}).inspect(ctx, name)
-		if err == nil {
-			out = fromLima(inst)
-		}
-		return err
-	})
-	return out, err
-}
-
 func fromLima(inst *limatype.Instance) *Instance {
 	out := &Instance{
 		Name:         inst.Name,
@@ -312,6 +306,13 @@ func exprs(s Settings) ([]string, error) {
 		for _, ports := range append([][2]int{ephemeralPorts, hostToolsPort}, guestOnlyPorts...) {
 			e = append(e, fmt.Sprintf(`.portForwards = ((.portForwards // []) | map(select(((.guestPortRange // []) | join("-")) != "%d-%d"))) + [{"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "guestPortRange": [%d, %d], "proto": "any", "ignore": true}]`, ports[0], ports[1], ports[0], ports[1]))
 		}
+	}
+	if s.noImplicitPortForwards {
+		// Lima adds an implicit host listener for every other guest listener.
+		// Put the ignore rule last, so user-configured forwards still win.
+		const catchAll = `{"guestIP":"0.0.0.0","guestIPMustBeZero":false,"guestPortRange":[1,65535],"proto":"any","ignore":true}`
+		const keepOtherRules = `map(select(.ignore != true or .guestIP != "0.0.0.0" or .guestIPMustBeZero != false or .proto != "any" or ((.guestPortRange // []) | join("-")) != "1-65535"))`
+		e = append(e, `.portForwards = ((.portForwards // []) | `+keepOtherRules+`) + [`+catchAll+`]`)
 	}
 	if s.MountType != nil {
 		if *s.MountType == "" {
@@ -500,6 +501,36 @@ type IdentityInfo struct {
 	HasVZIdentifier bool
 }
 
+// WithLimaAt runs fn on the VMs of the Lima home home, as cmd/cage passes it
+// to Lima: logical is set when home must stay unresolved
+// (CAGE_LOGICAL_LIMA_HOME), as for moved storage. Unlike NewLima, both
+// variables are put back afterwards, so programs started next see the user's
+// own Lima home (#642). The lock covers fn: Lima reads them while it works.
+func WithLimaAt(home, stateDir string, logical bool, fn func(*Lima) error) error {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	saved, had := os.LookupEnv(logicalLimaHomeEnv)
+	var err error
+	if logical {
+		err = os.Setenv(logicalLimaHomeEnv, home)
+	} else {
+		err = os.Unsetenv(logicalLimaHomeEnv)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if had {
+			os.Setenv(logicalLimaHomeEnv, saved)
+		} else {
+			os.Unsetenv(logicalLimaHomeEnv)
+		}
+	}()
+	return withLimaHome(home, func() error { return fn(&Lima{stateDir: stateDir}) })
+}
+
+const logicalLimaHomeEnv = "CAGE_LOGICAL_LIMA_HOME"
+
 // CurrentIdentity reads the saved guest identity and hypervisor type for name.
 func (l *Lima) CurrentIdentity(ctx context.Context, name string) (IdentityInfo, error) {
 	inst, err := l.inspect(ctx, name)
@@ -630,6 +661,9 @@ func (l *Lima) Edit(ctx context.Context, name string, s Settings) error {
 	}
 	if inst.Status == limatype.StatusRunning {
 		return fmt.Errorf("cannot edit the running VM %s", name)
+	}
+	if err := pendingHostAgent(inst); err != nil {
+		return err
 	}
 	e, err := exprs(s)
 	if err != nil || len(e) == 0 {
@@ -772,6 +806,22 @@ func withLog(log io.Writer, fn func() error) error {
 	return fn()
 }
 
+// ErrStartPending means a hostagent already launched and may still boot the
+// instance. Callers must leave that start in place.
+var ErrStartPending = store.ErrHostAgentStarting
+
+func pendingHostAgent(inst *limatype.Instance) error {
+	for _, err := range inst.Errors {
+		if errors.Is(err, ErrStartPending) {
+			return err
+		}
+	}
+	if inst.Status != limatype.StatusRunning && inst.HostAgentPID != 0 {
+		return fmt.Errorf("%w: %s (PID %d)", ErrStartPending, inst.Name, inst.HostAgentPID)
+	}
+	return nil
+}
+
 func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	share, err := l.prepare()
 	if err != nil {
@@ -784,6 +834,9 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	if inst.Status == limatype.StatusRunning {
 		return nil
 	}
+	if err := pendingHostAgent(inst); err != nil {
+		return err
+	}
 	if inst.Config == nil {
 		return errors.Join(inst.Errors...)
 	}
@@ -791,11 +844,12 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	// it is there already.
 	settings := Settings{noEphemeralPorts: true}
 	if configPath := os.Getenv(cage.ConfigEnv); configPath != "" {
+		settings.noImplicitPortForwards = true
 		allocation, loadErr := cage.LoadResourceAllocation(configPath)
 		if loadErr != nil {
 			return loadErr
 		}
-		settings.MemoryGiB, settings.CPUs, err = allocation.StartLimits()
+		settings.MemoryGiB, settings.CPUs, err = allocation.StartLimits(log)
 		if err != nil {
 			return err
 		}
@@ -848,6 +902,9 @@ func (l *Lima) Stop(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := errors.Join(inst.Errors...); errors.Is(err, ErrStartPending) {
+		return err
+	}
 	switch {
 	case inst.Status == limatype.StatusRunning:
 		return withLog(io.Discard, func() error {
@@ -867,6 +924,9 @@ func (l *Lima) Stop(ctx context.Context, name string) error {
 func (l *Lima) Delete(ctx context.Context, name string) error {
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
+		return err
+	}
+	if err := errors.Join(inst.Errors...); errors.Is(err, ErrStartPending) {
 		return err
 	}
 	return withLog(io.Discard, func() error {

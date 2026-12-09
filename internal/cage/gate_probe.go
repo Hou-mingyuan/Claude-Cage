@@ -113,6 +113,7 @@ var (
 	// ErrExitProbeTimeout reports that every exit probe timed out waiting for a
 	// live exit IP measurement.
 	ErrExitProbeTimeout = errors.New("exit probe timed out")
+	errNodeProbeTimeout = errors.New("node dial and all exit probes timed out")
 	// ErrExitProbeBlocked reports that every exit probe timed out while the
 	// same proxy reached the fixed reachability target, so the exit most
 	// likely blocks the echo services rather than the node being down.
@@ -140,7 +141,7 @@ var (
 // closes at once. Each return in probeExitIPServices that reports a timeout
 // must keep this true; nothing else may.
 func ExitProbeTransient(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, ErrExitProbeTimeout) || errors.Is(err, errNodeProbeTimeout)
 }
 
 type exitProbeStageTiming struct {
@@ -244,7 +245,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 			reported = append(reported, failure)
 		}
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
+	if ctx.Err() != nil {
 		return "", usererror.Wrap("通过所选代理查询出口 IP", ctx.Err(), "外网保持关闭。")
 	}
 	failure, onlyCoreTimeouts := coreDialFailure(probeStarted)
@@ -437,7 +438,11 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 		case "reality":
 			action, cause = "代理节点 REALITY 认证", errors.Join(ErrProxyHandshakeFailed, ErrRealityAuthFailed)
 			reason = "代理核心与" + node + "握手时 REALITY 认证未通过（核心日志：REALITY authentication failed），隧道未建立，检测请求没有到达目标网站"
-			next = "常见原因是" + node + "的 public-key、short-id 或 servername 与服务端不一致，或代理核心版本与服务端不兼容；" + notTheTarget + "请核对该节点的 REALITY 参数后重新导入并应用，或切换代理节点；" + closed
+			sniHint := ""
+			if failure.Hop == managedproxy.RouteHopExit {
+				sniHint = "若前置代理开启了服务端 SNI 嗅探，REALITY 伪装域名可能被转发到真实网站，也可改用指向自身域名的 TLS 协议（如 VLESS+WS+TLS / Trojan）作最终出口，或更换不嗅探 SNI 的前置代理；"
+			}
+			next = "常见原因是" + node + "的 public-key、short-id 或 servername 与服务端不一致，或代理核心版本与服务端不兼容；" + sniHint + notTheTarget + "请核对该节点的 REALITY 参数后重新导入并应用，或切换代理节点；" + closed
 		case "ech":
 			reason = node + "的 ECH（加密 Client Hello）配置不可用或被服务端拒绝，TLS 握手未完成，隧道未建立"
 			next = "常见于节点 ech-opts.config 中没有有效配置（例如 public_name 为空）或配置已过期；" + notTheTarget + "请向服务商获取有效的 ECH 配置后重新导入并应用，或在节点 YAML 中关闭 ech-opts，也可切换节点；" + closed
@@ -467,7 +472,7 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 	if probeTimedOut {
 		// ExitProbeTransient: the live monitor may retry within its existing
 		// lease. Keep the diagnostic code and message specific to the node.
-		cause = errors.Join(cause, context.DeadlineExceeded)
+		cause = errors.Join(cause, errNodeProbeTimeout, context.DeadlineExceeded)
 	}
 	return usererror.Coded("node."+failure.Stage+"."+failure.Cause, action, reason, next, cause)
 }
@@ -787,9 +792,10 @@ func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, faul
 	}
 	g.mu.Unlock()
 	if err != nil {
-		writeDiagnostic(conn, 503, map[string]string{
-			"error":  "proxy_unavailable",
-			"reason": diagnosticProbeReason(err),
+		writeDiagnostic(conn, 503, map[string]any{
+			"error":     "proxy_unavailable",
+			"reason":    diagnosticProbeReason(err),
+			"retryable": ExitProbeTransient(err),
 		})
 		return
 	}
@@ -800,6 +806,10 @@ func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, faul
 // token for the internal diagnostic channel. It never includes raw errors, URLs,
 // addresses, or credentials.
 func diagnosticProbeReason(err error) string {
+	switch code := usererror.Code(err); code {
+	case "node.connect.timeout", "node.handshake.timeout":
+		return code
+	}
 	switch {
 	case errors.Is(err, ErrRealityAuthFailed):
 		return "reality_auth"

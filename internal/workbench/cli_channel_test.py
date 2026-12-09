@@ -31,7 +31,7 @@ class ChannelTests(unittest.TestCase):
         environment = patch.dict(os.environ, self.env)
         environment.start()
         self.addCleanup(environment.stop)
-        self.root = self.home / ".local/share/cage/cli-channels"
+        self.root = self.home / ".local/share/workbench/cli-channels"
         root_patch = patch.object(channel, "ROOT", self.root)
         root_patch.start()
         self.addCleanup(root_patch.stop)
@@ -175,6 +175,72 @@ class ChannelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"工具"): channel.prepare_account_switch(request)
         self.assertTrue(path.exists())
         self.assertFalse((self.root.parent/"cli-account-switches"/switch_id/"history.jsonl").exists())
+
+    def test_account_switch_ignores_api_request_blob_snapshots(self):
+        tool_id = "toolu_01done"
+        tool = {"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"command": "already completed"}}
+        blob_only = {"type": "tool_use", "id": "toolu_blob_only", "name": "Bash", "input": {"command": "blob-command-secret"}}
+        path = self.home / ".claude/projects/project" / (self.session + ".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"type": "api-request-blob", "hash": "user-first", "sessionId": self.session,
+             "message": {"role": "user", "content": "blob-user-secret"}},
+            {"type": "user", "cwd": self.project, "uuid": str(uuid.uuid4()),
+             "message": {"role": "user", "content": "perform task"}},
+            {"type": "assistant", "cwd": self.project, "uuid": str(uuid.uuid4()),
+             "message": {"role": "assistant", "content": [tool]}},
+            {"type": "api-request-blob", "hash": "before-result", "sessionId": self.session,
+             "message": {"role": "assistant", "content": [tool, {"type": "text", "text": "blob-before-secret"}]}},
+            {"type": "user", "cwd": self.project, "uuid": str(uuid.uuid4()),
+             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "done"}]}},
+            {"type": "api-request-blob", "hash": "after-result", "sessionId": self.session, "uuid": str(uuid.uuid4()),
+             "message": {"role": "assistant", "content": [tool, blob_only, {"type": "text", "text": "blob-after-secret"}]}},
+            {"type": "api-request-blob", "hash": "system", "sessionId": self.session,
+             "message": {"role": "system", "content": "blob-system-secret"}},
+            {"type": "assistant", "isSidechain": True, "cwd": self.project, "uuid": str(uuid.uuid4()),
+             "message": {"content": [{"type": "tool_use", "id": "side-tool", "name": "Bash", "input": {}}]}},
+        ]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        connection, switch_id, target = [str(uuid.uuid4()) for _ in range(3)]
+        request = {"cli_id": self.session, "config": str(self.home / ".claude"), "connection": connection,
+                   "workspace": self.project, "target_cli_id": target, "switch_id": switch_id}
+        channel.save(self.root / connection / "state.json",
+                     {"cli_id": self.session, "config": request["config"], "workspace": self.project, "busy": False})
+        completed = type("Result", (), {"returncode": 0, "stdout": "[]"})()
+        original = path.read_bytes()
+        with patch.object(channel, "active_sessions", return_value=[]), patch.object(channel.subprocess, "run", return_value=completed):
+            result = channel.prepare_account_switch(request)
+        self.assertEqual(Path(result["transcript"]).read_bytes(), original)
+        view = channel.view(self.home / ".claude", self.session)
+        self.assertEqual([turn["prompt"] for turn in view["turns"]], ["perform task"])
+        self.assertEqual(view["turns"][0]["text"], "")
+        self.assertEqual([(item["id"], item["status"]) for item in view["turns"][0]["tools"]], [(tool_id, "completed")])
+        self.assertEqual(view["title"], "perform task")
+        rendered = json.dumps(view)
+        for secret in ("blob-user-secret", "blob-before-secret", "blob-after-secret", "blob-system-secret", "blob-command-secret", "toolu_blob_only", "side-tool"):
+            self.assertNotIn(secret, rendered)
+        workspace, title = channel.history_summary(path)
+        self.assertEqual((workspace, title), (self.project, "perform task"))
+
+        # A tool_result that exists only inside a snapshot does not complete the tool.
+        open_session = str(uuid.uuid4())
+        open_path = self.home / ".claude/projects/project" / (open_session + ".jsonl")
+        open_rows = [
+            {"type": "assistant", "cwd": self.project, "uuid": str(uuid.uuid4()),
+             "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_open", "name": "Bash", "input": {}}]}},
+            {"type": "api-request-blob", "hash": "result-only", "sessionId": open_session,
+             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_open", "content": "not a turn"}]}},
+        ]
+        open_path.write_text("".join(json.dumps(row) + "\n" for row in open_rows))
+        open_connection, open_switch, open_target = [str(uuid.uuid4()) for _ in range(3)]
+        open_request = {"cli_id": open_session, "config": request["config"], "connection": open_connection,
+                        "workspace": self.project, "target_cli_id": open_target, "switch_id": open_switch}
+        channel.save(self.root / open_connection / "state.json",
+                     {"cli_id": open_session, "config": request["config"], "workspace": self.project, "busy": False})
+        with patch.object(channel, "active_sessions", return_value=[]), patch.object(channel.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(ValueError, "历史仍有结果未确认的工具，不能自动接续"):
+                channel.prepare_account_switch(open_request)
+        self.assertFalse((self.root.parent / "cli-account-switches" / open_switch / "history.jsonl").exists())
 
     def test_failure_hook_reports_kind_and_new_turn_clears_it(self):
         payload={"hook_event_name":"StopFailure","session_id":self.session,"error":"rate_limit","error_details":"private upstream diagnostic"}
@@ -775,7 +841,7 @@ class ChannelTests(unittest.TestCase):
         with patch.object(channel, "Path", path), patch.object(channel.sys, "platform", "linux"), patch.object(channel.subprocess, "run", side_effect=migrate) as run:
             self.assertTrue(channel.migrate_cage_policy())
             self.assertTrue(json.loads(policy.read_text())["channelsEnabled"])
-            backup = policy.with_name("managed-settings.json.cage-before-channels")
+            backup = policy.with_name("managed-settings.json.before-channels")
             self.assertEqual(json.loads(backup.read_text()), original)
             blocked = {**original, "channelsEnabled": False}
             policy.write_text(json.dumps(blocked))
@@ -805,6 +871,109 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(view["turns"][1]["prompt"], "phone question")
         self.assertEqual(view["turns"][1]["text"], "phone answer")
         self.assertNotIn("private tool output", json.dumps(view))
+
+    @unittest.skipUnless(os.name == "posix", "guest relocation runs on POSIX")
+    def test_discover_keeps_active_account_terminal_after_relocation(self):
+        account = "a" * 24
+        former = self.home / ".local/share/cage"
+        config = former / "claude-accounts" / account / "config"
+        history = config / "projects/project" / (self.session + ".jsonl")
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"cwd": self.project, "uuid": self.session, "type": "user",
+                                       "message": {"content": "existing history"}}) + "\n")
+        connection = str(uuid.uuid4())
+        state = former / "cli-channels" / connection / "state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"cli_id": self.session, "workspace": self.project, "config": str(config),
+                                     "pid": os.getpid(), "pid_birth": channel.process_birth(os.getpid())}))
+        relocation = source.parents[1] / "cage/data-relocate.py"
+        subprocess.run([sys.executable, "-I", str(relocation), str(self.home), "test"],
+                       check=True, capture_output=True, env=self.env)
+
+        with patch.object(channel, "running_sessions", return_value=[{"sessionId": self.session, "pid": os.getpid()}]):
+            rows = channel.discover({"accounts": [account], "workspaces": [self.project], "fresh": True})
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["cli_id"], self.session)
+            self.assertEqual(rows[0]["connection"], connection)
+            self.assertTrue(rows[0]["running"])
+            self.assertFalse(rows[0]["external_running"])
+            view = channel.view(channel.config_directory(account), self.session)
+            self.assertEqual(view["connection"], connection)
+            self.assertEqual([turn["prompt"] for turn in view["turns"]], ["existing history"])
+
+    @unittest.skipUnless(os.name == "posix", "guest relocation runs on POSIX")
+    def test_recovered_history_reads_appends_through_both_paths(self):
+        account = "a" * 24
+        share = self.home / ".local/share"
+        share.mkdir(parents=True)
+        moved = self.home / "other-volume"
+        moved.mkdir()
+        current = share / "workbench"
+        current.symlink_to(moved)
+        former = share / "cage"
+        former.symlink_to("workbench")
+        relative = Path("claude-accounts", account, "config")
+        name = Path("projects/project", self.session + ".jsonl")
+        recovery = share / "workbench.recovered-fixture"
+        recovery.mkdir(mode=0o700)
+        backing = recovery / "cage" / relative / name
+        backing.parent.mkdir(parents=True)
+        normal = current / relative / name
+        normal.parent.mkdir(parents=True)
+        normal.symlink_to(backing)
+        unrelated = str(uuid.uuid4())
+        (normal.parent / (unrelated + ".jsonl")).symlink_to(backing)
+
+        def append(writer, content):
+            row = {"cwd": self.project, "uuid": str(uuid.uuid4()), "type": "user", "message": {"content": content}}
+            writer.write(json.dumps(row) + "\n")
+            writer.flush()
+
+        with backing.open("a", encoding="utf-8") as writer, patch.object(channel, "running_sessions", return_value=[]):
+            append(writer, "first prompt")
+            config = current / relative
+            request = {"accounts": [account], "workspaces": [self.project]}
+            first = channel.discover(request)
+            self.assertEqual([row["cli_id"] for row in first], [self.session])
+            token = channel.view_token(config, self.session)
+
+            append(writer, "old terminal appended this")
+            self.assertNotEqual(channel.view_token(config, self.session), token)
+            self.assertEqual([row["cli_id"] for row in channel.discover(request)], [self.session])
+            self.assertEqual(channel.view(config, unrelated)["turns"], [])
+            for root in (former, current, moved):
+                self.assertEqual([row["prompt"] for row in channel.view(root / relative, self.session)["turns"]],
+                                 ["first prompt", "old terminal appended this"])
+
+        subpath = name.parent / self.session / "subagents"
+        children = config / subpath
+        children.mkdir(parents=True)
+        stored = recovery / "cage" / relative / subpath
+        stored.mkdir(parents=True)
+        for filename in ("agent-linked.jsonl", "agent-hardlinked.jsonl", "agent-conflict.jsonl"):
+            (stored / filename).write_text(filename)
+        (children / "agent-linked.jsonl").symlink_to(stored / "agent-linked.jsonl")
+        os.link(stored / "agent-hardlinked.jsonl", children / "agent-hardlinked.jsonl")
+        (children / "agent-conflict.jsonl").write_text("different current data")
+        (children / "agent-foreign.jsonl").symlink_to(stored / "agent-conflict.jsonl")
+
+        purge = {"cli_id": self.session, "config": str(config), "workspace": self.project, "expect_history": True}
+        unlink = Path.unlink
+        def interrupted(path, *args, **kwargs):
+            if path == normal.parent.resolve() / normal.name:
+                raise OSError("interrupted before removing alias")
+            return unlink(path, *args, **kwargs)
+        with patch.object(channel, "active_session", return_value=False):
+            with patch.object(Path, "unlink", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+                channel.purge_session(purge)
+            self.assertFalse(backing.exists())
+            self.assertTrue(normal.is_symlink())
+            self.assertEqual(channel.purge_session(purge), {"ok": True})
+            self.assertEqual(channel.purge_session(purge), {"ok": True})
+        self.assertFalse(os.path.lexists(normal))
+        self.assertFalse((stored / "agent-linked.jsonl").exists())
+        self.assertFalse((stored / "agent-hardlinked.jsonl").exists())
+        self.assertEqual((stored / "agent-conflict.jsonl").read_text(), "agent-conflict.jsonl")
 
     def test_history_pairs_tool_only_rows_and_keeps_task_notice(self):
         self.history(self.session, self.project, [
@@ -886,7 +1055,7 @@ class ChannelTests(unittest.TestCase):
         utf8_path = self.root / "utf8.json"
         channel.save(utf8_path, {"title": "中文会话🚀"})
         self.assertEqual(channel.read_json(utf8_path)["title"], "中文会话🚀")
-        fake_account = self.home / "cage-claude-account"
+        fake_account = self.home / "claude-account"
         fake_account.write_text(
             "def profile(name): return name\n"
             "def has_status_line(base): return False\n"
@@ -898,7 +1067,7 @@ class ChannelTests(unittest.TestCase):
         with patch.object(channel, "migrate_cage_policy"), patch.object(channel, "active_session", return_value=False), \
                 patch.object(channel.os, "execvpe") as execute:
             channel.launch({"id": connection, "session_id": self.session,
-                            "prefix": ["env", "CAGE_CLAUDE_SUBJECT=" + "a" * 64, str(fake_account), "run", account_id]})
+                            "prefix": ["env", "ACCOUNT_SUBJECT=" + "a" * 64, str(fake_account), "run", account_id]})
         self.assertTrue(execute.called)
         settings = channel.read_json(self.root / connection / "settings.json")
         self.assertEqual(settings["statusLine"]["padding"], 2)
@@ -1014,7 +1183,8 @@ class ChannelTests(unittest.TestCase):
                 channel.save(self.root / old / "state.json", {"cli_id": self.session, "turn_done": 4, "updated_at": now - 600,
                                                              "approvals": [{"id": "a-old"}]})
                 watcher = self.watcher({"connections": [active, old, late], "heartbeat": 30, "inotify": inotify})
-                first = self.read_event(watcher)
+                # The first event also waits for the guest Python interpreter to start.
+                first = self.read_event(watcher, timeout=15)
                 self.assertEqual(first["id"], f"{active}:turn:1")
                 self.assertEqual(first["event"], "turn_completed")
                 channel.save(self.root / active / "state.json", {"cli_id": self.session, "turn_done": 2, "updated_at": time.time()})

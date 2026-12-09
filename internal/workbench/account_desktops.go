@@ -80,7 +80,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	case "input":
 		// The private HOME is chosen from the authorized instance, never from
 		// input text. Its IBus socket is outside the service's private /tmp.
-		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-profiles/`+id+`/home" /usr/local/bin/cage-native-input --relay`)
+		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-profiles/`+id+`/home" /usr/local/libexec/native-input --relay`)
 		return
 	case "clipboard":
 		s.sharedDesktopClipboard(w, r, id)
@@ -220,10 +220,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			return err
 		}
 		defer clear(key)
-		support := cage.DesktopFileSupportScript()
-		if account.BrowserProfile {
-			support += cage.AccountBrowserSupportScript()
-		}
+		support := cage.DesktopFileSupportScript() + cage.AccountBrowserSupportScript()
 		if err = s.runDesktopScript("set -euo pipefail\n"+support, 20*time.Second); err != nil {
 			return err
 		}
