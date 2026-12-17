@@ -28,6 +28,8 @@ import (
 	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
@@ -46,7 +48,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	// The CLI launch, stdin/EOF, two output streams and exit status travel
 	// through the real authenticated controller and the OpenSSH executable.
 	probe := filepath.Join(home, "claude")
-	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd()]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
+	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
 	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -62,21 +64,25 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, e := agentConnect(ctx, s.configPath)
+	c, e := desktopclient.AgentConnect(ctx, s.configPath)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer c.close()
+	defer c.Close()
 	args := []string{"-p", "--output-format", "json", "two words", "中文", "", "a\nb", "--", "login"}
 	var out, errorsOut bytes.Buffer
 	pipe := strings.Repeat("流\n", 50_000)
+	t.Setenv("COLORTERM", "truecolor")
 	code, e := cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
 	if e != nil || code != 27 || errorsOut.String() != "diagnostic\n" {
 		t.Fatalf("code=%d err=%v stdout=%q stderr=%q", code, e, out.String(), errorsOut.String())
 	}
 	var actual []json.RawMessage
-	if e = json.Unmarshal(out.Bytes(), &actual); e != nil || len(actual) != 3 {
+	if e = json.Unmarshal(out.Bytes(), &actual); e != nil || len(actual) != 4 {
 		t.Fatalf("invalid stdout %q", out.String())
+	}
+	if string(actual[3]) != `"truecolor"` {
+		t.Fatalf("CLI did not receive terminal color support: %s", actual[3])
 	}
 	var argv []string
 	var input, cwd string
@@ -96,7 +102,7 @@ func TestHostCLIMatchesNativeProfileDirectoryAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.json")
-	if !sameControllerConfig(path, filepath.Join(alias, "config.json")) || sameControllerConfig(path, filepath.Join(alias, "other.json")) || sameControllerConfig(path, filepath.Join(t.TempDir(), "config.json")) {
+	if !desktopclient.SameControllerConfig(path, filepath.Join(alias, "config.json")) || desktopclient.SameControllerConfig(path, filepath.Join(alias, "other.json")) || desktopclient.SameControllerConfig(path, filepath.Join(t.TempDir(), "config.json")) {
 		t.Fatal("incorrect controller configuration identity")
 	}
 }
@@ -115,6 +121,12 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 				}
 				return claudeGuestSnapshot{LoggedIn: true, Email: "first@example.test"}, nil
 			}
+			s.desktopAction = func(_ context.Context, id string, a claudeAccount, action string) error {
+				if action != "browser" || !a.BrowserProfile || a.BrowserInstanceID != id {
+					t.Errorf("unexpected login browser %s", id)
+				}
+				return nil
+			}
 			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
 				if strings.Contains(command, "claude-account") && strings.Contains(command, "login") {
 					return "exit 0"
@@ -124,11 +136,11 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 			t.Cleanup(s.terminals.close)
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			client, err := agentConnect(ctx, s.configPath)
+			client, err := desktopclient.AgentConnect(ctx, s.configPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer client.close()
+			defer client.Close()
 			var stderr bytes.Buffer
 			code, err := cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), io.Discard, &stderr, nil)
 			if !tc.authorized {
@@ -173,11 +185,11 @@ func TestHostCLICancelStopsPipeGuestUnderBackpressure(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	command, interrupt := context.WithCancel(ctx)
 	defer interrupt()
 	done := make(chan struct{})
@@ -233,12 +245,12 @@ func TestHostCLIOfficialExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.identity.Build = fmt.Sprintf("%x", digest.Sum(nil))
-	c, err := openController(s.profile)
+	c, err := desktopclient.OpenController(s.profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := c.record
-	c.close()
+	record := c.Record
+	c.Close()
 	record.Controller = s.identity
 	if err = writePrivate(filepath.Join(s.profile, "control.json"), record); err != nil {
 		t.Fatal(err)
@@ -425,19 +437,19 @@ func checkDetachedCLI(t *testing.T, name string) {
 	t.Cleanup(s.terminals.close)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := agentConnect(ctx, s.configPath)
+	c, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.close()
+	defer c.Close()
 	dial := func(path string) *websocket.Conn {
 		t.Helper()
-		u, _ := url.Parse(c.origin)
-		headers := http.Header{"Origin": {c.origin}, hostCLIHeader: {hostCLIProof(c.record.Token)}}
-		for _, cookie := range c.client.Jar.Cookies(u) {
+		u, _ := url.Parse(c.Origin)
+		headers := http.Header{"Origin": {c.Origin}, hostCLIHeader: {hostCLIProof(c.Record.Token)}}
+		for _, cookie := range c.HTTP.Jar.Cookies(u) {
 			headers.Add("Cookie", cookie.String())
 		}
-		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.origin, "http")+path, headers)
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.Origin, "http")+path, headers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -519,24 +531,24 @@ func TestHostCLICloseOnDisconnectEndsOnlyOwnedSession(t *testing.T) {
 	s.projectShares = map[string]*projectShare{dir: {}}
 	// The fake guest Claude reports its PID so the test can see it end.
 	mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(string) string {
-		return `printf 'guest-pid<%s>\n' $$; while read -r line; do test "$line" = quit && exit 0; printf 'guest-saw<%s>\n' "$line"; done`
+		return `printf 'guest-pid<%s>\n' $$; while read -r line; do test "$line" = /exit && exit 0; printf 'guest-saw<%s>\n' "$line"; done`
 	})
 	t.Cleanup(s.terminals.close)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	c, err := agentConnect(ctx, s.configPath)
+	c, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.close()
+	defer c.Close()
 	dial := func() *websocket.Conn {
 		t.Helper()
-		u, _ := url.Parse(c.origin)
-		headers := http.Header{"Origin": {c.origin}, hostCLIHeader: {hostCLIProof(c.record.Token)}}
-		for _, cookie := range c.client.Jar.Cookies(u) {
+		u, _ := url.Parse(c.Origin)
+		headers := http.Header{"Origin": {c.Origin}, hostCLIHeader: {hostCLIProof(c.Record.Token)}}
+		for _, cookie := range c.HTTP.Jar.Cookies(u) {
 			headers.Add("Cookie", cookie.String())
 		}
-		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.origin, "http")+"/api/host-cli", headers)
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.Origin, "http")+"/api/host-cli", headers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -660,7 +672,11 @@ func TestHostCLICloseOnDisconnectEndsOnlyOwnedSession(t *testing.T) {
 	}
 
 	exiting, exitingSession, _ := start(true)
-	if err := exiting.WriteMessage(websocket.BinaryMessage, []byte("quit\r")); err != nil {
+	// The setting applies to this already-running host CLI on normal exit.
+	s.mu.Lock()
+	s.preferences.AutoDismissHostTerminals = true
+	s.mu.Unlock()
+	if err := exiting.WriteMessage(websocket.BinaryMessage, []byte("/exit\r")); err != nil {
 		t.Fatal(err)
 	}
 	_ = exiting.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -678,6 +694,16 @@ func TestHostCLICloseOnDisconnectEndsOnlyOwnedSession(t *testing.T) {
 		}
 	}
 	awaitTerminalSignal(t, exitingSession.done)
+	for s.terminals.get(exitingSession.id) != nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("a normal host CLI exit left the opted-in tab visible")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if s.terminals.get(keptSession.id) != keptSession || keptSession.ended() {
+		t.Fatal("auto-dismiss removed a detached running terminal")
+	}
 }
 
 // Set this only to the SSH configuration of a disposable Cage Debian VM.
@@ -713,11 +739,11 @@ func TestHostCLIDebianPassiveProject(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
 	defer cancel()
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	defer s.link().session.close()
 	defer s.closeProjectShares()
 	root, err := filepath.EvalSymlinks(t.TempDir())

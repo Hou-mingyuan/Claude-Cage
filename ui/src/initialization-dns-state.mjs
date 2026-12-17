@@ -65,6 +65,7 @@ export function dnsDraftEqual(a, b) {
 export function buildSettingsPayload(saved, draft) {
   return {
     ...saved,
+    ...(draft.egress_interface !== undefined && { egress_interface: draft.egress_interface }),
     dns_url: (draft.dns_url || "").trim(),
     dns_fallback_urls: cleanFallbackLines(draft.dns_fallback_urls),
     dns_public_fallback: Boolean(draft.dns_public_fallback),

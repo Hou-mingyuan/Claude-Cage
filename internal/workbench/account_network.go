@@ -220,7 +220,7 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 		return nil, err
 	}
 	if id != "" && id == list.PendingLogin && list.PendingProxyNode != "" {
-		if !s.accountDesktopsSupported() {
+		if !s.accountNetworksSupported() {
 			return nil, errUnsupportedAccountNetwork
 		}
 		return &claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
@@ -228,7 +228,7 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 	for i := range list.Accounts {
 		a := &list.Accounts[i]
 		if a.guestID() == id && a.ProxyNodeID != "" && (id != "default" || subject == "" || claudeIdentityHash(a.Email, a.Organization) == subject) {
-			if !s.accountDesktopsSupported() {
+			if !s.accountNetworksSupported() {
 				return nil, errUnsupportedAccountNetwork
 			}
 			return a, nil
@@ -238,7 +238,7 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 }
 
 func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string) error {
-	if !validClaudeID(id) || !validClaudeID(node) || !s.accountDesktopsSupported() {
+	if !validClaudeID(id) || !validClaudeID(node) || !s.accountNetworksSupported() {
 		return errUnsupportedAccountNetwork
 	}
 	if err := s.validateAccountNode(node); err != nil {
@@ -479,8 +479,14 @@ func (s *Server) routeAccountCommand(ctx context.Context, id, command string) (s
 	if err != nil {
 		return "", err
 	}
+	if !a.BrowserProfile && a.Source == "managed" && !a.DesktopDedicatedNetwork && s.accountDesktopsSupported() {
+		a, err = s.prepareAccountBrowser(a.ID, a.guestID())
+		if err != nil {
+			return "", err
+		}
+	}
 	if a.BrowserProfile {
-		command = "export LOGIN_OWNER=" + a.DesktopInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
+		command = "export LOGIN_OWNER=" + a.BrowserInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
 	} else if a.Source != "" {
 		command = "export LOGIN_OWNER=" + a.ID + "; " + command
 	}
@@ -592,6 +598,9 @@ func (s *Server) setLoginDraftNode(id, node string) error {
 }
 
 func (s *Server) validateAccountNode(node string) error {
+	if !s.accountNetworksSupported() {
+		return errUnsupportedAccountNetwork
+	}
 	store, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return err
@@ -606,7 +615,7 @@ func (s *Server) validateAccountNode(node string) error {
 // The caller holds the operation and account locks, also used by terminal admission.
 func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) error {
 	a := list.find(in.ID)
-	if a == nil || in.Action != "update" || !s.accountDesktopsSupported() {
+	if a == nil || in.Action != "update" || !s.accountNetworksSupported() {
 		return errors.New("当前环境不支持账号出口")
 	}
 	node := *in.ProxyNodeID
@@ -660,6 +669,9 @@ func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccount
 		units[0] = "desktop-session.service"
 	} else if list.RestoredDefault != nil && list.RestoredDefault.AccountID == a.ID {
 		units = append(units, "desktop-session.service")
+	}
+	if a.BrowserProfile && a.BrowserInstanceID != id {
+		units = append(units, "desktop-"+a.BrowserInstanceID+".service")
 	}
 	for _, unit := range units {
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value "+unit)

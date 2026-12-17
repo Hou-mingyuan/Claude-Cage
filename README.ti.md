@@ -72,7 +72,7 @@ Claude Cage ተርሚናል፣ መርበብ መዳህሰሲ፣ ኣርታዒ፣ �
 ነዚ ሕቶ ናብ AI ወኪልካ ስደዶ (codex, dsh, workbuddy — ምናልባት ክላውድ ኮድ ኣይኮነን 😁):
 
 ```markdown
-ካብ https://github.com/Lee-xeo/Claude-Cage እቲ ሓድሽ ምንጪ ኮድ ኣምጽእ፣ ሃንጾ፣ ጠቕሊልካ ኣትክሎ። ነቲ ናብ [መንገዲ ፋይል] ዝሰደድክዎ ቅጥዒ ኖድ ናብ Cage ኣእትዎ። ሰንሰለት ፕሮክሲ እንተተጠቒመ፣ መጀመርታ ነቲ መተሓላለፊ ኖድ፣ ቀጺልካ ነቲ መውጽኢ ኖድ ኣዋቕር። ናይ መውጽኢ ህዝባዊ IP ምስ [ትጽቢት ዝግበረሉ IP] ከም ዝሰማማዕ ኣረጋግጽ። ንብምሉኡ ሂደት ተኸታተል፣ ጸገማት ብቐጥታ ኣርም፣ እንተድልዩ ድማ ምስምማዕ ንምምሕያሽ ኣብ ፕሮጀክቱ issue ኣቕርብ።
+ብመሰረት https://claude-cage.com/agent.md Cage ኣትክልን ኣዋቕርን። መጀመርታ ኣብ ናይዚ መድረኽ ንቡር ቦታ ድሮ ዝተተኽለ Cage CLI ድለ፣ `agent capabilities` ኣካይድ፣ ኣብቲ ዝተመልሰ JSON ድማ protocol ከምኡ'ውን operations ኣረጋግጽ። ክሰርሕ ዝኽእል CLI እንተዘየለ፣ ብወግዓዊ ጥቕሊ Release (SHA256SUMS ብምርግጋጽ) ኣትክል ወይ ኣሐድስ፣ ድሕሪኡ እንደገና ኣረጋግጽ። ካብ ምንጪ ኮድ ቅድሚ ምህናጽካ ፍቓደይ ሕተት። ነቲ ናብ [መንገዲ ፋይል] ዝሰደድክዎ ቅጥዒ ኖድ ናብ Cage ኣእትዎ። ሰንሰለት ፕሮክሲ እንተተጠቒመ፣ መጀመርታ ነቲ መተሓላለፊ ኖድ፣ ቀጺልካ ነቲ መውጽኢ ኖድ ኣዋቕር። ናይ መውጽኢ ህዝባዊ IP ምስ [ትጽቢት ዝግበረሉ IP] ከም ዝሰማማዕ ኣረጋግጽ። ዘለዉ ሕሳባት፣ ፕሮጀክትታትን ናይ ቨርቿል ማሽን ዳታን ዓቅብ። ናይ ስርዓት ፍቓድ ዘድልዮ ስጉምቲ ቅድሚ ምውሳድካ ወይ ኣብ ፕሮጀክቱ issue ቅድሚ ምቕራብካ ሕተተኒ፤ ጸገም እንተኣጋጢሙ ድማ ምኽንያቱን ዝምከር መፍትሕን ንገረኒ።
 ```
 
 Clash/Mihomo ወይ sing-box ኣብ ከባቢኻ ምትእስሳራት ዝቕበለሉ ኣድራሻ (ንኣብነት `127.0.0.1:7890`) ከም ናይ ላዕሊ ኖድ ክትጥቀመሉ ኣይከኣልን። [ሰንሰለት ፕሮክሲ ናብ Cage ምግዓዝ](docs/guide/network.md#把原客户端的代理链迁到-cage)
@@ -133,9 +133,9 @@ macOS እና ዝተፈረሙ Windows ስሪቶች ብዝተመርጸ ፕሮክ�
 
 እቲ ፕሮጀክት ብቕልጡፍ ይምዕብል ኣሎ። ርእይቶ ንምክፋል ኣብቲ ናይ ማሕበረሰብ ጉጅለ ​​ተጸንበሩ፤ ሕብረተሰብ ዝሕልዉ ሰባት ድሉዋት እዮም።
 
-| QQ group · 710792821 | WeChat |
+| QQ group · 273237690 | WeChat |
 | :---: | :---: |
-| <a href="assets/community-qq.png"><img src="assets/community-qq.png" alt="QQ group · 710792821" width="240" /></a> | <a href="www/src/assets/community-wechat.png"><img src="www/src/assets/community-wechat.png" alt="WeChat" width="240" /></a> |
+| <a href="assets/community-qq.png"><img src="assets/community-qq.png" alt="QQ group · 273237690" width="240" /></a> | <a href="www/src/assets/community-wechat.png"><img src="www/src/assets/community-wechat.png" alt="WeChat" width="240" /></a> |
 
 [Telegram](https://t.me/claude_cage)
 

@@ -132,7 +132,7 @@ func desktopAppInstallScript(t desktopAppTarget) (string, error) {
 }
 
 func desktopAppRemoveScript(t desktopAppTarget) string {
-	return "set -euo pipefail\napp_id=" + t.id + "\n" + linuxAppRemove
+	return "set -euo pipefail\napp_id=" + t.id + "\n" + cage.APTFunctions + linuxAppRemove
 }
 
 func desktopAppTargetKey(t desktopAppTarget) string {
@@ -408,7 +408,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.accountDesktopsSupported() {
+	if !s.localVMStorage() {
 		http.Error(w, "此环境暂不支持插件桌面应用", http.StatusNotImplemented)
 		return
 	}

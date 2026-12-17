@@ -71,6 +71,13 @@ test("dnsDraftEqual and buildSettingsPayload preserve non-DNS settings and norma
   });
 });
 
+test("setup submits an explicit NIC change or reset along with DNS and preserves an omitted NIC", () => {
+  const saved = { egress_interface: "Wi-Fi" };
+  assert.equal(buildSettingsPayload(saved, {}).egress_interface, "Wi-Fi");
+  assert.equal(buildSettingsPayload(saved, { egress_interface: "Ethernet" }).egress_interface, "Ethernet");
+  assert.equal(buildSettingsPayload(saved, { egress_interface: "" }).egress_interface, "");
+});
+
 test("dnsEndpointStatusText formats every status and localizes cleanly across all 14 non-zh-CN locales", () => {
   const identity = (source, ...values) => formatMessage(source, ...values);
   assert.equal(dnsEndpointStatusText({ status: "ok", addresses: ["151.101.2.132"] }, identity), "可用 · 151.101.2.132");

@@ -74,7 +74,7 @@ else
 endif
 
 cage-ui:
-	npm --prefix ui ci --no-audit --no-fund
+	npm --prefix ui ci --include=dev --no-audit --no-fund
 	npm run --prefix ui build
 
 .PHONY: cage cage-ui cage-core cage-windows package-windows cage-linux package-linux check-linux
@@ -114,7 +114,7 @@ assets:
 test: test-go
 
 test-go:
-	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/...
+	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/... github.com/Lee-xeo/Claude-Cage/shared/...
 ifeq ($(GOOS)-$(CGO_ENABLED),darwin-1)
 	$(GO) test github.com/Code-Hex/vz/v3
 endif

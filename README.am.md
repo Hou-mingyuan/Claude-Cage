@@ -72,7 +72,7 @@ Claude Cage ተርሚናልን፣ አሳሽን፣ አርታዒን፣ ኦፊሴ�
 ይህንን ጥያቄ ወደ AI ወኪልዎ ይላኩ (ኮዴክስ ፣ ዲኤስኤስ ፣ የስራ ጓደኛ - ምናልባት Claude ኮድ 😁 ላይሆን ይችላል)
 
 ```markdown
-የ https://github.com/Lee-xeo/Claude-Cage የቅርብ ጊዜ ምንጭ ኮድ አውርድ፣ ገንባ፣ ጥቅል አድርግና ጫን። ወደ [የፋይል ዱካ] የላክሁትን የኖድ ውቅር ወደ Cage አስገባ። የፕሮክሲ ሰንሰለት ከተጠቀምኩ መጀመሪያ አስተላላፊውን ኖድ፣ ቀጥሎም የመውጫውን ኖድ አዋቅር። ለሕዝብ የሚታየው የመውጫ IP ከ[የሚጠበቀው IP] ጋር መዛመዱን አረጋግጥ። ሂደቱን በሙሉ ተከታተል፣ ችግሮችን በቀጥታ አስተካክል፣ አስፈላጊ ከሆነም ተስማሚነትን ለማሻሻል በፕሮጀክቱ issue አስገባ።
+Cageን በ https://claude-cage.com/agent.md መሠረት ጫንና አዋቅር። መጀመሪያ በዚህ መድረክ ነባሪ ቦታ ላይ አስቀድሞ የተጫነ Cage CLI ፈልግ፣ `agent capabilities` አስኪድና በተመለሰው JSON ውስጥ protocol እና operations አረጋግጥ። የሚሠራ CLI ከሌለ በይፋዊ የRelease ጥቅል (SHA256SUMS በማረጋገጥ) ጫን ወይም አዘምን፣ ከዚያ እንደገና አረጋግጥ። ከምንጭ ኮድ ከመገንባትህ በፊት ፈቃዴን ጠይቅ። ወደ [የፋይል ዱካ] የላክሁትን የኖድ ውቅር ወደ Cage አስገባ። የፕሮክሲ ሰንሰለት ከተጠቀምኩ መጀመሪያ አስተላላፊውን ኖድ፣ ቀጥሎም የመውጫውን ኖድ አዋቅር። ለሕዝብ የሚታየው የመውጫ IP ከ[የሚጠበቀው IP] ጋር መዛመዱን አረጋግጥ። ያሉትን መለያዎች፣ ፕሮጀክቶችና የቨርቹዋል ማሽን ውሂብ ጠብቅ። የሥርዓት ፈቃድ የሚያስፈልገውን እርምጃ ከመውሰድህ ወይም በፕሮጀክቱ issue ከማስገባትህ በፊት ጠይቀኝ፤ ችግር ከተፈጠረ ምክንያቱንና የሚመከረውን መፍትሔ ንገረኝ።
 ```
 
 Clash/Mihomo ወይም sing-box በአካባቢው ግንኙነቶችን የሚቀበልበትን አድራሻ (ለምሳሌ `127.0.0.1:7890`) ለላይኛው ኖድ መጠቀም አይቻልም። [የፕሮክሲ ሰንሰለትን ወደ Cage ማዛወር](docs/guide/network.md#把原客户端的代理链迁到-cage)
@@ -133,9 +133,9 @@ macOS እና የተፈረሙ Windows ስሪቶች በተመረጠው ፕሮክ�
 
 ፕሮጀክቱ በፍጥነት እያደገ ነው. ግብረመልስ ለማጋራት የማህበረሰብ ቡድኑን ይቀላቀሉ; የማህበረሰብ ጠባቂዎች እንኳን ደህና መጡ።
 
-| QQ group · 710792821 | WeChat |
+| QQ group · 273237690 | WeChat |
 | :---: | :---: |
-| <a href="assets/community-qq.png"><img src="assets/community-qq.png" alt="QQ group · 710792821" width="240" /></a> | <a href="www/src/assets/community-wechat.png"><img src="www/src/assets/community-wechat.png" alt="WeChat" width="240" /></a> |
+| <a href="assets/community-qq.png"><img src="assets/community-qq.png" alt="QQ group · 273237690" width="240" /></a> | <a href="www/src/assets/community-wechat.png"><img src="www/src/assets/community-wechat.png" alt="WeChat" width="240" /></a> |
 
 [Telegram](https://t.me/claude_cage)
 

@@ -8,6 +8,19 @@ export function addDesktopBeside(panes, account, defaultEntry) {
   return current.length ? [current[0], account] : [account];
 }
 
+export function removeDesktopPane(panes, id) {
+  const next = panes.filter((pane) => pane.id !== id);
+  if (next.length === 1 && next[0].id === "default") return [];
+  return next;
+}
+
+export function pasteActiveDesktopPane({ activePaneID, defaultControl, controls, text, onUnavailable }) {
+  const target = activePaneID === "default" ? defaultControl : controls?.get(activePaneID);
+  if (target?.pasteText(text)) return true;
+  onUnavailable?.();
+  return false;
+}
+
 export function activeDesktopPaneID(panes, focusedID = "") {
   if (!Array.isArray(panes) || !panes.length) return "default";
   return panes.some((pane) => pane.id === focusedID)
@@ -20,8 +33,12 @@ export function hasDefaultDesktop(catalog) {
   return !catalog.default_removed && !catalog.redirects?.default;
 }
 
+export function desktopInstances(catalog) {
+  return (catalog?.instances ?? catalog?.accounts ?? []).filter(item => !item.browser_standalone);
+}
+
 export function visibleDesktopCount(catalog) {
-  const instances = catalog?.instances ?? catalog?.accounts ?? [];
+  const instances = desktopInstances(catalog);
   const others = instances.filter((item) => item.id !== "default");
   return (hasDefaultDesktop(catalog) ? 1 : 0) + others.length;
 }
@@ -36,7 +53,7 @@ export function isMultiDesktopMode(catalog) {
 
 export function soleDesktopInstance(catalog) {
   if (isMultiDesktopMode(catalog)) return null;
-  const instances = catalog?.instances ?? catalog?.accounts ?? [];
+  const instances = desktopInstances(catalog);
   if (hasDefaultDesktop(catalog)) {
     return instances.find((item) => item.id === "default") || { id: "default", number: 0, label: "" };
   }
@@ -60,7 +77,7 @@ export function fallbackDesktopInstance(catalog) {
   const merged = mergedDefaultInstance(catalog);
   if (merged) return merged;
   if (!catalog?.default_removed || !Array.isArray(catalog?.instances)) return null;
-  const others = catalog.instances.filter((item) => item.id !== "default");
+  const others = desktopInstances(catalog).filter((item) => item.id !== "default");
   return others.find((item) => item.running) || others[0] || null;
 }
 
@@ -159,4 +176,17 @@ export function desktopMergeNoticeTarget(previousRedirect, catalog) {
   const nextRedirect = catalog?.redirects?.default || "";
   if (!nextRedirect || nextRedirect === previousRedirect) return null;
   return mergedDefaultInstance(catalog);
+}
+
+// A background login remains in the terminal list until the account probe
+// finishes. A foreground login keeps the same tab ID when Code replaces it.
+// null means still waiting, "" means leave the user's current view alone.
+export function loginDestination(pending, sessions, view) {
+  const current = sessions.find(item => item.id === pending.session);
+  if (current?.kind === "claude-login" &&
+      (!current.closed || current.background_login || current.login_pending)) return null;
+  if (!view.desktopOpen || view.settingsOpen || view.managementPage ||
+      view.activeDesktopID !== pending.id) return "";
+  if (pending.origin === "terminal") return current ? "terminal:" + pending.session : "";
+  return "claude-accounts";
 }
