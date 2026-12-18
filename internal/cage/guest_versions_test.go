@@ -761,10 +761,10 @@ func TestGeneratedGuestScriptsParseAsBash(t *testing.T) {
 	}
 }
 
-func TestChromiumPrefetchFallsBackButPropagatesCancellation(t *testing.T) {
+func TestFirefoxPrefetchFallsBackButPropagatesCancellation(t *testing.T) {
 	skipGuestScriptOnWindows(t)
 	for _, status := range []int{1, 143} {
-		cmd := exec.Command("bash", "-c", fmt.Sprintf("set -e\nsudo() { cat >/dev/null; return %d; }\n", status)+ToolInstallPrelude()+"cage_cache_chromium --only-upgrade chromium\necho normal-apt")
+		cmd := exec.Command("bash", "-c", fmt.Sprintf("set -e\nsudo() { cat >/dev/null; return %d; }\n", status)+ToolInstallPrelude()+"cage_cache_firefox --only-upgrade firefox\necho normal-apt")
 		out, err := cmd.CombinedOutput()
 		fellBack := err == nil && strings.Contains(string(out), "normal-apt")
 		if (status == 1 && !fellBack) || (status == 143 && (err == nil || cmd.ProcessState.ExitCode() != 143)) {
@@ -1124,52 +1124,6 @@ func TestGuestStartRecoversFromTruncatedGuestFiles(t *testing.T) {
 		})
 	}
 
-	// 3. PYCODE recovers truncated/corrupt Chromium Preferences atomically.
-	prefStart := strings.Index(guestStart, "import json, os\nfrom pathlib import Path\np = Path.home()")
-	prefEnd := strings.Index(guestStart[prefStart:], "\nPYCODE")
-	prefScript := strings.Replace(guestStart[prefStart:prefStart+prefEnd], "Path.home()", `Path(os.environ["FIXTURE"])`, 1)
-	prefScript = recordDirectoryFsyncs + prefScript + recordDirectoryFsyncsReport
-	for name, corrupt := range map[string]string{"empty": "", "truncated": `{"intl":`, "wrong-type": `"bad"`} {
-		t.Run("preferences-"+name, func(t *testing.T) {
-			dir := t.TempDir()
-			prof := filepath.Join(dir, "profile", "Default")
-			if err := os.MkdirAll(prof, 0700); err != nil {
-				t.Fatal(err)
-			}
-			prefs := filepath.Join(prof, "Preferences")
-			if err := os.WriteFile(prefs, []byte(corrupt), 0600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("python3", "-c", prefScript)
-			cmd.Env = append(os.Environ(), "FIXTURE="+dir, "BROWSER_LANG=en-US", "FSYNC_DIRS="+prof)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("%v %s", err, out)
-			}
-			if !strings.Contains(string(out), "dir-fsync "+prof+"\n") {
-				t.Fatalf("the rename was not flushed: %s", out)
-			}
-			raw, err := os.ReadFile(prefs)
-			if err != nil || !json.Valid(raw) {
-				t.Fatalf("preferences not recovered: %q %v", raw, err)
-			}
-			entries, _ := os.ReadDir(prof)
-			if corrupt == "" {
-				// Nothing worth keeping in an empty file.
-				if len(entries) != 1 {
-					t.Fatalf("temp files left in profile dir: %v", entries)
-				}
-				return
-			}
-			// The damaged file is kept beside the new one, unchanged.
-			if len(entries) != 2 || !strings.HasPrefix(entries[1].Name(), "Preferences.corrupt-") {
-				t.Fatalf("damaged preferences not kept: %v", entries)
-			}
-			if kept, _ := os.ReadFile(filepath.Join(prof, entries[1].Name())); string(kept) != corrupt {
-				t.Fatalf("backup %q, want %q", kept, corrupt)
-			}
-		})
-	}
 }
 
 // recordDirectoryFsyncs wraps os.fsync in a guest-start.sh Python block to

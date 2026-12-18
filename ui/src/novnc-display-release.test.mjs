@@ -48,14 +48,12 @@ class FakeCanvas extends FakeElement {
   }
 }
 
-// An image the test finishes decoding, like a JPEG data URL still in flight.
-class FakeImage {
-  constructor() { this.complete = false; this.width = 0; this.height = 0; this.listeners = new Set(); images.push(this); }
-  addEventListener(type, listener) { if (type === "load") this.listeners.add(listener); }
-  removeEventListener(type, listener) { if (type === "load") this.listeners.delete(listener); }
+// An image the test finishes decoding, like a compressed frame still in flight.
+class FakeImage extends EventTarget {
+  constructor() { super(); this.complete = false; this.width = 0; this.height = 0; images.push(this); }
   decoded(width, height) {
     Object.assign(this, { complete: true, width, height });
-    for (const listener of [...this.listeners]) listener.call(this);
+    this.dispatchEvent(new Event(width ? "load" : "error"));
   }
 }
 
@@ -256,5 +254,40 @@ test("video frames queued at a disconnect are closed once and the waiting flush 
     assert.equal(draws.length, mark, `${label}: the closed viewer drew again`);
     assert.equal(resumed, 0, `${label}: old messages were read after the disconnect`);
     assert.deepEqual(retained(owned), [], label);
+  }
+});
+
+test("compressed frames release their image URLs after painting and on disconnect", async t => {
+  const active = new Set();
+  t.mock.method(URL, "createObjectURL", blob => {
+    assert.equal(blob.type, "image/jpeg");
+    const url = "blob:frame-" + images.length;
+    active.add(url);
+    return url;
+  });
+  t.mock.method(URL, "revokeObjectURL", url => assert.ok(active.delete(url), "URL released twice"));
+  const viewer = connect(new FakeElement());
+  const first = sendJpeg(viewer.channel);
+  assert.ok(active.has(first.src), "a live frame should use a disposable image URL");
+  first.decoded(WIDTH, HEIGHT);
+  assert.equal(viewer.frames, 1);
+  assert.equal(active.size, 0);
+  const pending = sendJpeg(viewer.channel);
+  assert.equal(active.size, 1);
+  const done = closed(viewer.client);
+  viewer.client.disconnect();
+  await done;
+  pending.decoded(WIDTH, HEIGHT);
+  assert.equal(active.size, 0);
+  for (const width of [0, WIDTH - 1]) {
+    const broken = connect(new FakeElement(), { cageBrowserDisplay: true });
+    const bad = sendJpeg(broken.channel);
+    const flushed = broken.client._display.flush().then(() => true);
+    const disconnected = closed(broken.client);
+    bad.decoded(width, HEIGHT);
+    assert.equal(active.size, 0, "a failed decode retained the frame");
+    await disconnected;
+    assert.equal(await Promise.race([flushed, settle()]), true);
+    assert.equal(broken.frames, 0, "a corrupt frame was presented");
   }
 });

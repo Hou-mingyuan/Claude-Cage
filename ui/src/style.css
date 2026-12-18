@@ -143,6 +143,9 @@ code, pre, kbd, samp {
 .safety-summary.open > svg {
   color: var(--success);
 }
+.safety-summary.warning > svg {
+  color: var(--warning);
+}
 .safety-summary > div {
   flex: 1;
 }
@@ -1849,18 +1852,15 @@ svg {
 .sidebar-link:hover:not(:disabled) > svg {
   color: var(--strong);
 }
-.sidebar-link.selected,
-.sidebar-browser-row.selected {
+.sidebar-link.selected {
   background: var(--selected);
   color: var(--strong);
   font-weight: 560;
 }
-.sidebar-link.selected > svg,
-.sidebar-browser-row.selected > .sidebar-link > svg {
+.sidebar-link.selected > svg {
   color: var(--strong);
 }
-.sidebar-link.selected::before,
-.sidebar-browser-row.selected::before {
+.sidebar-link.selected::before {
   content: "";
   position: absolute;
   inset-inline-start: 2px;
@@ -1870,30 +1870,22 @@ svg {
   border-radius: 999px;
   background: var(--accent);
 }
-.sidebar-browser-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border-radius: 8px;
-  transition: background-color var(--duration-fast) var(--ease-out);
+.account-desktop-nav :is(.account-desktop-row, .instance-actions) > .icon-button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-inline-end: 4px;
+  color: var(--muted);
 }
-.sidebar-browser-row:hover {
+.account-desktop-nav :is(.account-desktop-row, .instance-actions) > .icon-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--strong);
   background: var(--hover);
 }
-.sidebar-browser-row.selected:hover {
-  background: var(--selected);
+.instance-actions { display: flex; }
+.instance-group-header > .sidebar-link > svg:last-child {
+  margin-inline-start: auto;
 }
-.sidebar-browser-row > .sidebar-link {
-  flex: 1;
-  min-width: 0;
-  width: auto;
-}
-.sidebar-browser-row > .sidebar-link:hover:not(:disabled) {
-  background: transparent;
-}
-.sidebar-claude-shortcut {
-  margin-right: 4px;
-}
+.browser-nav .browser-instance-row .account-desktop-status { opacity: 1; }
 .sidebar-link kbd,
 .shortcut-hint {
   margin-left: auto;
@@ -1934,6 +1926,11 @@ svg {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+@media (hover: hover) {
+  .sidebar-section-heading:not(:hover, :focus-within) .terminal-actions-trigger[aria-expanded="false"] {
+    opacity: 0;
+  }
 }
 .project-heading {
   display: flex;
@@ -2212,22 +2209,24 @@ svg {
     opacity: 1;
   }
 }
-.project-action-menu {
+.sidebar-action-menu {
   position: fixed;
   right: auto;
   min-width: 176px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   z-index: 40;
 }
-.project-action-menu .menu-separator {
+.sidebar-action-menu .menu-separator {
   height: 1px;
   margin: 4px 6px;
   background: var(--line-subtle, var(--line));
 }
-.project-action-menu .menu-item-danger {
+.sidebar-action-menu .menu-item-danger {
   color: var(--danger);
 }
-.project-action-menu .menu-item-danger:hover:not(:disabled),
-.project-action-menu .menu-item-danger:focus-visible:not(:disabled) {
+.sidebar-action-menu .menu-item-danger:hover:not(:disabled),
+.sidebar-action-menu .menu-item-danger:focus-visible:not(:disabled) {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 9%, var(--paper));
 }
@@ -2543,9 +2542,12 @@ svg {
   background: var(--success);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent);
 }
+.status-dot.warning,
 .status-dot.checking {
   background: var(--warning);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);
+}
+.status-dot.checking {
   animation: pulse 1.4s infinite;
 }
 .content-heading {

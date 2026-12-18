@@ -67,6 +67,7 @@ test("regular account cookies survive a browser restart without entering other l
     let sequence=0;
     const cdp=async (action,params) => {
       if (action==="Target.createBrowserContext") {
+        assert.equal(params.proxyServer, undefined, "a legacy route must not install a browser proxy");
         const id=String(++sequence); contexts.set(id,[]); return {browserContextId:id};
       }
       if (action==="Target.createTarget") return {targetId:"tab-"+sequence};
@@ -79,7 +80,7 @@ test("regular account cookies survive a browser restart without entering other l
   const first=launch();
   await first.browser.open(a,authorization,async ({browserContextId})=>{
     first.contexts.set(browserContextId,[cookie]); return "session";
-  },{private:false,account:a});
+  },{private:false,account:a,route:"c".repeat(24)});
   await first.browser.finish(a);
   assert.equal(first.contexts.size,0);
   assert.ok(!(await readFile(join(root,a))).includes(Buffer.from(cookie.value)));

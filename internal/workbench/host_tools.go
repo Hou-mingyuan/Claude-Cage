@@ -28,11 +28,6 @@ import (
 // that file itself, and a second writer would race with it.
 const hostToolsPort = 18962
 
-// Pathname sockets are reachable from the VM's account network namespaces.
-// Both SSH forwards terminate at the same authenticated tool server.
-const hostToolsSocketDir = "/run/host-tools"
-const hostToolsSocket = hostToolsSocketDir + "/mcp.sock"
-
 //go:embed host_tools_config.py
 var hostToolsConfigScript string
 
@@ -259,9 +254,6 @@ func (s *Server) startHostTools(serving bool) error {
 	s.reattachClientPluginBridge(bridge)
 	forward := fmt.Sprintf("127.0.0.1:%d:%s", hostToolsPort, bridge.Addr())
 	args := []string{"-o", "ExitOnForwardFailure=yes", "-N", "-T", "-R", forward}
-	if s.accountNetworksSupported() {
-		args = append(args, "-R", hostToolsSocket+":"+bridge.Addr())
-	}
 	if err := s.prepareHostToolsForward(ctx); err != nil {
 		close(tools.done)
 		tools.close()
@@ -316,13 +308,6 @@ func (s *Server) prepareHostToolsForward(ctx context.Context) error {
 	defer cancel()
 	cmd := s.sshCommand(release, "-T", s.sshTarget(), "--", "exec /bin/sh")
 	script := fmt.Sprintf(hostToolsReleaseScript, hostToolsPort)
-	if s.accountNetworksSupported() {
-		// sshd can leave its pathname socket behind when the session ends.
-		script += `set -e
-sudo -n install -d -m 0700 -o "$(id -u)" ` + hostToolsSocketDir + `
-if test -S ` + hostToolsSocket + `; then rm -- ` + hostToolsSocket + `; fi
-`
-	}
 	cmd.Stdin = strings.NewReader(script)
 	return cmd.Run()
 }

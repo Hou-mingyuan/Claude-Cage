@@ -277,7 +277,7 @@ export default class RFB extends EventTargetMixin {
                 if (this._rfbConnectionState === 'connected') {
                     this.dispatchEvent(new CustomEvent("firstframe"));
                 }
-            });
+            }, () => this._fail("Could not decode framebuffer image"));
         } catch (exc) {
             Log.Error("Display exception: " + exc);
             throw exc;

@@ -47,8 +47,11 @@ type claudeDesktopState struct {
 	FailureReason     string  `json:"failure_reason,omitempty"`
 }
 
-const claudeDesktopSnapshot = `python3 - <<'CAGE_DESKTOP_STATE'
-import json, re, subprocess
+const claudeDesktopSnapshot = cage.AccountDesktopRunningScript + `
+account_active=0
+if account_desktop_running; then account_active=1; fi
+python3 - "$account_active" <<'CAGE_DESKTOP_STATE'
+import json, subprocess, sys
 from pathlib import Path
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True).stdout.strip()
@@ -56,12 +59,7 @@ package=run('dpkg-query','-W','-f=${Status}\n${Version}','claude-desktop').split
 installed=bool(package and package[0]=='install ok installed')
 state=run('systemctl','is-active','desktop-session.service')
 result=run('systemctl','show','--property=Result','--value','desktop-session.service') if state=='failed' else ''
-any_running=state=='active'
-if not any_running and Path('/run').is_dir():
-    for folder in Path('/run').glob('desktop-*'):
-        if re.fullmatch(r'desktop-[0-9a-f]{24}', folder.name) and not (folder/'browser-only').is_file() and run('systemctl','is-active',folder.name+'.service')=='active':
-            any_running=True
-            break
+any_running=state=='active' or sys.argv[1]=='1'
 print(json.dumps({'installed':installed,'version':package[1] if installed else '', 'running':state=='active','any_running':any_running,'failed':state=='failed','managed':Path('/run/desktop-session/keyring-ready').exists(),'failure_reason':'oom-kill' if result=='oom-kill' else ''}))
 CAGE_DESKTOP_STATE`
 

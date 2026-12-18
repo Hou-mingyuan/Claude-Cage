@@ -17,12 +17,13 @@ const detected = { email: "detected@example.invalid", identity: "fixture", organ
 const detectionError = "读取 detected@example.invalid 的登录失败";
 const desktops = {
   supported: true, redirects: {}, default_removed: false,
-  accounts: [{ id: "a".repeat(24), number: 1, label: "Private desk one" }],
+  accounts: [{ id: "a".repeat(24), number: 1, label: "Private desk one" },
+    { id: "d".repeat(24), number: 3, label: "Private browser" }],
   instances: [
     { id: "default", number: 0, label: "默认 Desktop", running: false },
     { id: "b".repeat(24), account_id: "a".repeat(24), number: 1, label: "Private desk one", running: false },
     { id: "c".repeat(24), number: 2, label: "private-two@example.invalid", running: false },
-    { id: "d".repeat(24), number: 3, label: "Private browser", running: true,
+    { id: "d".repeat(24), account_id: "d".repeat(24), number: 3, label: "Private browser", running: true,
       browser_standalone: true, browser_profile: true, browser_only: true },
   ],
 };
@@ -88,9 +89,8 @@ try {
   await showAccounts.click();
   // A second window can turn privacy on while a browser label is being edited.
   await panel.getByRole("button", { name: "添加账号", exact: true }).click();
-  await panel.getByRole("button", { name: "先在浏览器核验出口", exact: true }).click();
-  const browserName = panel.getByRole("textbox", { name: "账号浏览器名称" });
-  const createBrowser = panel.getByRole("button", { name: "创建并打开浏览器" });
+  const browserName = panel.getByRole("textbox", { name: "账号名称", exact: true });
+  const createBrowser = panel.getByRole("button", { name: "登录 Claude" });
   await browserName.fill(draft);
   await setHiddenElsewhere(true);
   await page.getByRole("article", { name: "#12", exact: true }).waitFor();
@@ -129,50 +129,41 @@ try {
   await card.waitFor();
   assert.ok((await panel.innerHTML()).includes(profile.email));
 
-  // Desktop rows keep their number in the text while hidden, and an open
-  // Desktop rename dialog closes instead of showing the stored name.
+  // Hidden Desktop rows keep their numbers.
   await page.getByRole("button", { name: "Claude Desktop", exact: true }).click();
   const rowLabels = page.locator(".account-desktop-label");
   await page.getByRole("button", { name: "#01 Private desk one · 未启动", exact: true }).hover();
-  await page.getByRole("group", { name: "#01 Private desk one 的操作" }).getByRole("button", { name: "重命名", exact: true }).click();
-  const renameDialog = page.getByRole("dialog", { name: "重命名 Desktop" });
-  assert.equal(await renameDialog.getByRole("textbox", { name: "Desktop 名称" }).inputValue(), "Private desk one");
   await setHiddenElsewhere(true);
-  await renameDialog.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "#02 Claude 账号 · 未启动", exact: true }).waitFor();
-  assert.deepEqual(await rowLabels.allTextContents(), ["默认 Desktop", "#01 Claude 账号", "#02 Claude 账号"]);
-  const desktopNav = page.locator(".account-desktop-nav");
+  assert.deepEqual(await rowLabels.allTextContents(), ["#01 Claude 账号", "#02 Claude 账号"]);
+  const desktopNav = page.locator(".account-desktop-nav:not(.browser-nav)");
   assertHidden(await desktopNav.innerHTML(), ["Private desk one", "private-two@example.invalid"], "Desktop list");
   assert.equal(await desktopNav.getByRole("button", { name: "重命名", exact: true }).count(), 0);
   await setHiddenElsewhere(false);
   await page.getByRole("button", { name: "#01 Private desk one · 未启动", exact: true }).waitFor();
-  assert.deepEqual(await rowLabels.allTextContents(), ["默认 Desktop", "Private desk one", "private-two@example.invalid"]);
-  assert.equal(await renameDialog.count(), 0);
+  assert.deepEqual(await rowLabels.allTextContents(), ["Private desk one", "private-two@example.invalid"]);
 
-  // A confirmation opened while names are shown switches its title when they
-  // are hidden; cancelling it writes nothing.
-  await page.getByRole("button", { name: "#01 Private desk one · 未启动", exact: true }).hover();
-  await page.getByRole("group", { name: "#01 Private desk one 的操作" }).getByRole("button", { name: "删除", exact: true }).click();
-  await page.getByRole("dialog", { name: "删除 #01 Private desk one？" }).waitFor();
+  // Closing a running browser keeps the account and follows the privacy switch.
+  await page.getByRole("button", { name: "浏览器", exact: true }).click();
+  const browsers = page.getByRole("button", { name: "#03 Private browser", exact: true });
+  await browsers.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "关闭实例" }).click();
+  await page.getByRole("dialog", { name: "关闭 #03 Private browser？" }).waitFor();
   await setHiddenElsewhere(true);
-  const maskedDelete = page.getByRole("dialog", { name: "删除 #01 Claude 账号？" });
-  await maskedDelete.waitFor();
-  assertHidden(await maskedDelete.innerHTML(), ["Private desk one"], "delete confirmation");
-  await maskedDelete.getByRole("button", { name: "取消", exact: true }).click();
+  const maskedClose = page.getByRole("dialog", { name: "关闭 #03 Claude 账号？" });
+  await maskedClose.waitFor();
+  assertHidden(await maskedClose.innerHTML(), ["Private browser"], "close confirmation");
+  await maskedClose.getByRole("button", { name: "取消", exact: true }).click();
   await setHiddenElsewhere(false);
 
-  // A second window can enable masking while the close hint is still visible.
-  const browsers = page.getByRole("button", { name: "账号浏览器", exact: true });
-  await browsers.click();
-  await page.getByRole("button", { name: "#03 Private browser", exact: true }).hover();
-  await page.getByRole("button", { name: "关闭 #03 Private browser" }).hover();
-  await page.getByRole("tooltip", { name: "关闭 #03 Private browser" }).waitFor();
+  // A second window can enable masking while the Claude shortcut hint is visible.
+  await page.getByRole("button", { name: "打开 claude.ai · #03 Private browser" }).hover();
+  await page.getByRole("tooltip", { name: "打开 claude.ai · #03 Private browser" }).waitFor();
   await setHiddenElsewhere(true);
-  await page.getByRole("button", { name: "#03 Claude 账号", exact: true }).waitFor();
-  assertHidden(await page.locator("body").innerHTML(), ["Private browser"], "browser sidebar and close hint");
+  await page.getByRole("button", { name: "打开 claude.ai · #03 Claude 账号", exact: true }).waitFor();
+  assertHidden(await page.locator("body").innerHTML(), ["Private browser"], "browser sidebar and shortcut hint");
   await setHiddenElsewhere(false);
-  await page.getByRole("button", { name: "#03 Private browser", exact: true }).waitFor();
-  await browsers.click();
+  await page.getByRole("button", { name: "打开 claude.ai · #03 Private browser", exact: true }).waitFor();
 
   // The panel was opened twice, once before and once after the reload.
   assert.equal(panelReads.length, 2, "each panel opening reads the registry once");

@@ -84,7 +84,7 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		if diskErr != nil {
 			return fail(diskErr)
 		}
-		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=node,python,chromium,gh,claude,code-server"}, requireWorkbenchTools(args[1:])...)
+		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=node,python,firefox,gh,claude,code-server"}, requireWorkbenchTools(args[1:])...)
 	}
 	if args[0] == "up" {
 		return startEnvironment(startArgs, cli.Stdio(), cli.Main, func() error {

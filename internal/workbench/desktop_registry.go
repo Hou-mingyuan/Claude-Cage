@@ -131,8 +131,19 @@ func (list *claudeAccountList) displayOwner(id string) *claudeAccount {
 func (list *claudeAccountList) desktopEntry(id string) desktopEntry {
 	var entry desktopEntry
 	if a := list.displayOwner(id); a != nil {
-		entry = desktopEntry{ID: id, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "",
-			BrowserProfile: a.BrowserProfile && id != "default", BrowserStandalone: a.BrowserInstanceID == id && a.DesktopInstanceID != id, AccountBound: a.Email != "", ProxyNodeID: a.ProxyNodeID}
+		entry = desktopEntry{
+			ID: id, AccountID: a.ID, Number: a.Number, Label: a.Label,
+
+			BrowserProfile:    a.hasBrowser() && a.BrowserInstanceID == id,
+			BrowserStandalone: a.BrowserInstanceID == id && a.DesktopInstanceID != id,
+			AccountBound:      a.Email != "",
+		}
+		if entry.BrowserProfile {
+			entry.BrowserLabel = a.BrowserLabel
+			if entry.BrowserLabel == "" {
+				entry.BrowserLabel = a.Label
+			}
+		}
 	} else {
 		label := "待登录 Desktop"
 		if id == "default" {
@@ -187,6 +198,7 @@ func (list *claudeAccountList) deleteDesktop(id string) bool {
 		owner.DesktopInstanceID = ""
 		owner.DesktopStatus = ""
 		if owner.BrowserProfile {
+			owner.DesktopRemoved = true
 			owner.BrowserInstanceID = id
 		}
 	}
@@ -221,6 +233,7 @@ func (list *claudeAccountList) createDesktop(account string) (desktopEntry, erro
 			id = randomToken()[:24]
 		}
 		a.DesktopInstanceID = id
+		a.DesktopRemoved = false
 	}
 	return list.desktopEntry(a.DesktopInstanceID), nil
 }
@@ -319,7 +332,8 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var input struct {
-		Label *string `json:"label"`
+		Label   *string `json:"label"`
+		Browser bool    `json:"browser"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -345,7 +359,23 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		requestError(w, err)
 		return
 	}
-	entry, err := list.renameDesktop(id, *input.Label)
+	var entry desktopEntry
+	if input.Browser {
+		owner := list.displayOwner(id)
+		if owner == nil || owner.BrowserInstanceID != id || owner.BrowserRemoved {
+			http.NotFound(w, r)
+			return
+		}
+		label := strings.TrimSpace(*input.Label)
+		if !validClaudeLabel(label) {
+			http.Error(w, "请填写账号浏览器名称，最多 64 个字符，不能含控制字符", http.StatusBadRequest)
+			return
+		}
+		owner.BrowserLabel = label
+		entry = list.desktopEntry(id)
+	} else {
+		entry, err = list.renameDesktop(id, *input.Label)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		http.NotFound(w, r)
 		return
@@ -433,14 +463,23 @@ func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]bool{"ok": true})
 }
 
-// Directory presence identifies a previously created Desktop. Unused account
-// records alone do not create instances during upgrade.
+// Older named account browsers already have a reserved display and Code
+// directory. Only link their Desktop registration, never move profile data.
+// For accounts without a browser, require an existing Desktop directory.
 func (list *claudeAccountList) migrateDesktopInstances(observed map[string]desktopObservation) bool {
 	changed := false
 	for i := range list.Accounts {
 		a := &list.Accounts[i]
+		if a.DesktopInstanceID != "" || a.DesktopRemoved {
+			continue
+		}
+		if len(list.Accounts) >= 2 && a.hasBrowser() && (a.Email != "" || a.Label != pendingBrowserLabel) {
+			a.DesktopInstanceID = a.BrowserInstanceID
+			changed = true
+			continue
+		}
 		_, exists := observed[a.ID]
-		if exists && a.DesktopInstanceID == "" && list.displayOwner(a.ID) == nil && a.ID != list.PendingDesktop && list.DesktopRedirects[a.ID] == "" {
+		if exists && !a.BrowserProfile && list.displayOwner(a.ID) == nil && a.ID != list.PendingDesktop && list.DesktopRedirects[a.ID] == "" {
 			a.DesktopInstanceID = a.ID
 			changed = true
 		}
@@ -491,7 +530,7 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 			return true, id, false
 		}
 		// This display owns persistent web data and a chosen route. A
-		// different login cannot inherit the profile or change its route.
+		// different login cannot inherit the profile or take its profile.
 		if owner.DesktopStatus != "identity_conflict" {
 			owner.DesktopStatus = "identity_conflict"
 			return true, id, false
@@ -534,7 +573,7 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 	target.DesktopInstanceID = id
 	target.DesktopStatus = "ready"
 	// The default Desktop needs a new process to read the existing Code profile.
-	return true, id, owner != nil || target.ProxyNodeID != "" || existingCodeProfile
+	return true, id, owner != nil || existingCodeProfile
 }
 
 func (list *claudeAccountList) accountForDesktopLogin(target *claudeAccount, observation claudeGuestSnapshot) *claudeAccount {
@@ -553,6 +592,40 @@ func (s *Server) inspectDesktops(ctx context.Context) (map[string]desktopObserva
 		return nil, errors.New("无法读取 Desktop 运行状态")
 	}
 	return observations, nil
+}
+
+// A catalog refresh follows every account change. Don't block a new terminal
+// on its SSH round trip. Only reconcile observations of the same registry.
+func (s *Server) refreshDesktopCatalog(ctx context.Context, loginEvent bool) (map[string]desktopObservation, error) {
+	for {
+		revision := s.desktopCatalogRevision.Load()
+		observed, err := s.inspectDesktops(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if loginEvent {
+			s.op.Lock()
+		} else if !s.op.TryLock() {
+			return observed, nil
+		}
+		if revision != s.desktopCatalogRevision.Load() {
+			s.op.Unlock()
+			// A poll can defer to the newer catalog. A login notification
+			// may be the only one, so read the current owner before binding.
+			if loginEvent && ctx.Err() == nil {
+				continue
+			}
+			return observed, ctx.Err()
+		}
+		defer s.op.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if loginEvent {
+			defer s.desktopCatalogRevision.Add(1)
+		}
+		return observed, s.reconcileDesktops(ctx, observed)
+	}
 }
 
 // Called with the operation lock. Persist the new owner before using its route
@@ -597,7 +670,7 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 			continue
 		}
 		changed, dest, restart := list.bindDesktop(id, *v.Identity)
-		if owner := list.desktopOwner(dest); owner != nil && validClaudeID(dest) && !owner.BrowserProfile && !owner.DesktopDedicatedNetwork {
+		if owner := list.desktopOwner(dest); owner != nil && validClaudeID(dest) && !owner.BrowserProfile {
 			owner.BrowserProfile, owner.BrowserInstanceID = true, dest
 			changed = true
 		}
@@ -649,19 +722,10 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 	supported := s.accountDesktopsSupported()
 	observed := map[string]desktopObservation{}
 	if supported && s.vmRunning() {
-		// A list request during startup still returns the observed state. Only
-		// the lock holder may change an instance's owner or service.
-		canReconcile := s.op.TryLock()
-		if canReconcile {
-			defer s.op.Unlock()
-		}
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
 		var err error
-		observed, err = s.inspectDesktops(ctx)
-		if err == nil && canReconcile {
-			err = s.reconcileDesktops(ctx, observed)
-		}
+		observed, err = s.refreshDesktopCatalog(ctx, false)
 		if err != nil {
 			http.Error(w, err.Error(), 502)
 			return
@@ -693,9 +757,9 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		add("default")
 	}
 	for _, a := range list.Accounts {
-		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "", Running: observed[a.DesktopInstanceID].Running}
+		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Running: observed[a.DesktopInstanceID].Running}
 		accounts = append(accounts, e)
-		if a.BrowserProfile && a.BrowserInstanceID != a.DesktopInstanceID {
+		if a.hasBrowser() && a.BrowserInstanceID != a.DesktopInstanceID {
 			add(a.BrowserInstanceID)
 		}
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
@@ -736,20 +800,6 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	}
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
-	if account.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, account.ID, account.ProxyNodeID); err != nil {
-			return "", err
-		}
-		mode = "node"
-		ns := "net-" + account.ID
-		config += "NetworkNamespacePath=/run/netns/" + ns + "\nBindReadOnlyPaths=/etc/netns/" + ns + "/resolv.conf:/etc/resolv.conf /etc/netns/" + ns + "/nsswitch.conf:/etc/nsswitch.conf\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket\n"
-	} else if account.DesktopDedicatedNetwork && validClaudeID(account.DesktopInstanceID) {
-		mode = "dedicated"
-		ns := "desktop-" + account.DesktopInstanceID
-		config += "NetworkNamespacePath=/run/netns/" + ns + "\nBindReadOnlyPaths=/etc/netns/" + ns + "/resolv.conf:/etc/resolv.conf\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket\n"
-	} else if account.DesktopDedicatedNetwork && list.RestoredDefault != nil {
-		return "", errors.New("此账号的专属网络尚未就绪")
-	}
 	subject := claudeIdentityHash(account.Email, account.Organization)
 	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(account.ID+" "+mode+" "+account.guestID()+" "+subject) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
 }

@@ -242,10 +242,6 @@ func (s *Server) observeCodeLogin(ctx context.Context, view mobileSession, state
 		state.stamp = hint.Stamp
 		return true
 	}
-	from, err := s.accountForRoute(record.Account.ID)
-	if err != nil {
-		return true
-	}
 	to, err := s.accountForRoute(result.ID)
 	if err != nil {
 		return true
@@ -280,16 +276,10 @@ func (s *Server) observeCodeLogin(ctx context.Context, view mobileSession, state
 			if guest == "default" {
 				terminal.claudeAccountSource = "default"
 			}
-			if from.ProxyNodeID != to.ProxyNodeID {
-				terminal.loginNotice = "账号出口已改变，请重新打开会话以使用该账号的出口。"
-			}
 		}
 		terminal.mu.Unlock()
-		if matches && from.ProxyNodeID != to.ProxyNodeID {
-			terminal.close()
-		}
 	}
-	if from.ProxyNodeID == to.ProxyNodeID && !s.acceptLoginHint(ctx, current, hint.Subject) && terminal != nil {
+	if !s.acceptLoginHint(ctx, current, hint.Subject) && terminal != nil {
 		terminal.mu.Lock()
 		terminal.loginNotice = "已确认新账号。请重新打开会话以应用登录。"
 		terminal.mu.Unlock()

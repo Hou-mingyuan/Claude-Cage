@@ -107,3 +107,32 @@ test("PhoneHistoryStore persists public visits, searches, deletes and clears ran
   const afterDelete = await store.request(profile, { mode: "list" });
   assert.equal(afterDelete.items.length, 0);
 });
+
+test("first Firefox startup keeps recent public Chromium visits without restoring cleared history", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "browser-upgrade-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "History");
+  const db = new DatabaseSync(source);
+  try {
+    db.exec("CREATE TABLE urls(url TEXT, title TEXT, last_visit_time INTEGER, visit_count INTEGER, hidden INTEGER)");
+    const insert = db.prepare("INSERT INTO urls VALUES (?, 'Example', 13344473600000000, 4, ?)");
+    for (const url of ["https://example.org/page", "https://claude.ai/magic-link?token=private",
+        "http://127.0.0.1:18080/", "https://example.org/callback?code=private", "file:///tmp/local"]) {
+      insert.run(url, 0);
+    }
+    insert.run("https://example.org/hidden", 1);
+  } finally { db.close(); }
+  const store = new PhoneHistoryStore({ directory: join(dir, "firefox") });
+  await store.importChromium(source);
+  assert.deepEqual((await store.request("default", {})).items, [{
+    id: "https://example.org/page", url: "https://example.org/page", title: "Example",
+    lastVisitTime: 1700000000000, visitCount: 4,
+  }]);
+  await store.request("default", { mode: "clear" });
+  await store.importChromium(source);
+  assert.deepEqual((await store.request("default", {})).items, []);
+  const old = new DatabaseSync(source, { readOnly: true });
+  try { assert.equal(old.prepare("SELECT count(*) AS n FROM urls").get().n, 6); }
+  finally { old.close(); }
+});

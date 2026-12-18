@@ -1,4 +1,4 @@
-"""Prefetch only the Chromium archives selected by the upcoming APT transaction."""
+"""Prefetch only the Firefox archives selected by the upcoming APT transaction."""
 
 import os
 import subprocess
@@ -103,7 +103,7 @@ def prefetch(install_options):
                 continue
             uri, filename, *_ = line.split()
             package = filename.partition("_")[0]
-            if package not in ("chromium", "chromium-common") or Path(filename).name != filename:
+            if package != "firefox-esr" or Path(filename).name != filename:
                 continue
             candidate = cache[package].candidate
             if not candidate or candidate.uri != uri.strip("'") or not stock_security_uri(candidate.uri):

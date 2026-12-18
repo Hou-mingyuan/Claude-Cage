@@ -69,7 +69,7 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	if a.ID != "" && !a.BrowserProfile && s.accountDesktopsSupported() {
+	if a.ID != "" && !a.hasBrowser() && s.accountDesktopsSupported() {
 		a, err = s.prepareAccountBrowser(a.ID, a.guestID())
 		if err != nil {
 			requestError(w, err)
@@ -98,13 +98,6 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	open := map[string]any{"login": login, "url": input.URL, "private": false}
 	if a.Source != "" {
 		open["account"] = a.ID
-	}
-	if a.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
-			requestError(w, err)
-			return
-		}
-		open["route"] = a.ID
 	}
 	payload, _ := json.Marshal(open)
 	data, err := s.guestAPI(ctx, token, "POST", "/login-open", payload)

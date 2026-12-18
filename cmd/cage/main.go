@@ -703,8 +703,8 @@ func containerInstallScript(kind string) (string, error) {
 		return cage.GuestSetup, nil
 	case "tools":
 		script := "set -e\nexport CLAUDE_CAGE=1\n" + cage.InstallTLS12Prelude(os.Getenv(cage.InstallTLS12Env) == "1") + cage.APTBootstrapScript + "\n" + cage.ToolInstallPrelude()
-		enabled := map[string]bool{"NODE": true, "PYTHON": true, "CHROMIUM": true, "GH": true, "CLAUDE": true, "CODE_SERVER": true}
-		for _, name := range []string{"PYTHON", "NODE", "RUBY", "RUST", "GOLANG", "DOCKER", "CHROMIUM", "GH", "CLAUDE", "OPENCODE", "CODEX", "VIBE", "PI", "CODE_SERVER", "CODE_CLAUDE", "CODE_OPENCODE", "CODE_CODEX", "CODE_VIBE", "MCP_CHROME", "MCP_PLAYWRIGHT"} {
+		enabled := map[string]bool{"NODE": true, "PYTHON": true, "FIREFOX": true, "GH": true, "CLAUDE": true, "CODE_SERVER": true}
+		for _, name := range []string{"PYTHON", "NODE", "RUBY", "RUST", "GOLANG", "DOCKER", "FIREFOX", "GH", "CLAUDE", "OPENCODE", "CODEX", "VIBE", "PI", "CODE_SERVER", "CODE_CLAUDE", "CODE_OPENCODE", "CODE_CODEX", "CODE_VIBE", "MCP_PLAYWRIGHT"} {
 			value := "0"
 			if enabled[name] {
 				value = "1"
@@ -738,7 +738,7 @@ func startEnvironment(args []string, stdio cli.IO, invoke func([]string, cli.IO)
 // The shared environment's start script needs these tools. A --preinstall
 // list given to `cage setup`, such as "default", keeps its choices and gains
 // any of them it lacks, so the base it builds can always start.
-var workbenchTools = []string{"chromium", "code-server"}
+var workbenchTools = []string{"firefox", "code-server"}
 
 func requireWorkbenchTools(args []string) []string {
 	complete := func(list string) string {

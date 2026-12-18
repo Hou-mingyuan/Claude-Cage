@@ -521,8 +521,8 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
-	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountNetworksSupported()) {
-		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
+	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "") {
+		return nil, errUnsupportedAccountNetwork
 	}
 	var sharedRecord *mobileRecord
 	if input.sharedID != "" {
@@ -643,11 +643,6 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		}
 		if err := s.checkCLIAccountUse(selection, login); err != nil {
 			return nil, err
-		}
-		if input.LoginProxyNode != nil {
-			if err = s.setLoginDraftNode(selection.ID, *input.LoginProxyNode); err != nil {
-				return nil, err
-			}
 		}
 		if selection.ID != "" || input.loginDraft != nil {
 			if componentUpdate {
@@ -781,18 +776,6 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 	var snapshot claudeGuestSnapshot
 	if !validClaudeGuestID(id) {
 		return snapshot, errors.New("Claude 账号 ID 无效")
-	}
-	a, err := s.boundGuestAccount(id, subject)
-	if err != nil {
-		return snapshot, err
-	}
-	if a != nil {
-		if id == "default" && subject == "" {
-			// Discover the mutable default identity locally before sending traffic.
-			command = wrapOfflineAccountNamespace(command)
-		} else if command, err = s.routeSelected(ctx, *a, command); err != nil {
-			return snapshot, err
-		}
 	}
 	data, stderr, err := s.guestControlWithStderr(ctx, command)
 	if err != nil {

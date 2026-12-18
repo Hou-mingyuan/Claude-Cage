@@ -74,7 +74,6 @@ export function resolveWorkbenchShortcut(
     return event.shiftKey ? { type: "show-favorites" } : { type: "open-project" };
   }
   if (key === "t" && !event.shiftKey) return { type: "new-page" };
-  if (key === "n" && event.shiftKey) return { type: "new-incognito" };
   if (key === "d" && !event.shiftKey) return { type: "add-favorite" };
   if ((isMac && key === "y" && !event.shiftKey) || (!isMac && key === "h" && !event.shiftKey)) {
     return { type: "show-history" };

@@ -13,7 +13,7 @@ export function accountCaption(profile, hidden, tr) {
 // from the masked list never writes the placeholder name into pane state.
 export function anonymousDesktop(account, tr) {
   const original = originalDesktop(account);
-  return { ...original, original, masked: true, label: original.id === "default" ? tr("默认 Desktop") : tr("Claude 账号") };
+  return { ...original, original, masked: true, browser_label: undefined, label: original.id === "default" ? tr("默认 Desktop") : tr("Claude 账号") };
 }
 
 export const originalDesktop = (account) => account?.original || account;
@@ -21,12 +21,6 @@ export const originalDesktop = (account) => account?.original || account;
 // Rows draw the number inside a small monitor icon. Masked rows repeat it in
 // the text, because the generic name alone does not tell instances apart.
 export const desktopRowLabel = (account) => account.masked ? desktopTitle(account) : account.label;
-
-// The Desktop rename dialog shows the stored name in its input, so it is not
-// rendered once names are hidden. Tab, session and project renames are not
-// affected. The caller also uses this while rendering, so the hiding render
-// never commits the dialog.
-export const renameAfterPrivacyChange = (rename, hidden) => hidden && rename?.desktop ? null : rename;
 
 // Confirmation dialogs that name an account carry a masked title as well. The
 // dialog picks one while rendering, so an open dialog follows the switch.

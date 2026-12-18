@@ -9,7 +9,6 @@ import {
   desktopRowLabel,
   dialogTitle,
   originalDesktop,
-  renameAfterPrivacyChange,
   showText,
 } from "./account-privacy-state.mjs";
 
@@ -53,17 +52,6 @@ test("actions started from a masked Desktop keep the stored name", () => {
   assert.ok(!panes.some((pane) => pane.masked));
   const catalog = { instances: [stored] };
   assert.deepEqual(reconcileAccountDesktopPanes([originalDesktop(masked)], catalog), [stored]);
-});
-
-test("hiding names closes only the Desktop rename dialog", () => {
-  const desktop = { id: "a1", title: "Personal alias", desktop: true };
-  assert.equal(renameAfterPrivacyChange(desktop, true), null);
-  assert.equal(renameAfterPrivacyChange({ ...desktop, saving: true }, true), null);
-  assert.equal(renameAfterPrivacyChange(desktop, false), desktop);
-  for (const other of [{ id: "t", title: "tab" }, { id: "s", title: "s", session: true }, { id: "/p", title: "p", project: true }]) {
-    assert.equal(renameAfterPrivacyChange(other, true), other);
-  }
-  assert.equal(renameAfterPrivacyChange(null, true), null);
 });
 
 test("an open confirmation switches to its masked title", () => {
@@ -132,9 +120,6 @@ test("account views reset editors and use the masked labels", () => {
   const cards = read("./claude-accounts.jsx");
   assert.match(cards, /useEffect\(\(\) => \{ if \(hideNames\) \{ setRenaming\(false\); setLabel\(""\); \} \}, \[hideNames\]\);/);
   assert.match(cards, /renaming && !hideNames \?/);
-  const main = read("./main.jsx");
-  assert.match(main, /setRename\(\(current\) => renameAfterPrivacyChange\(current, claudeProfiles\.hideNames\)\);\s*\}, \[claudeProfiles\.hideNames\]\);/);
-  assert.match(main, /onDesktopRename=\{claudeProfiles\.hideNames \? undefined :/);
   const desktops = read("./account-desktops.jsx");
   assert.match(desktops, /<span className="account-desktop-label">\{desktopRowLabel\(account\)\}<\/span>/);
   assert.match(desktops, /lock\.current = true;\s*account = originalDesktop\(account\);/);
@@ -143,13 +128,12 @@ test("account views reset editors and use the masked labels", () => {
 test("open dialogs and dynamic messages follow the switch in the same render", () => {
   const main = read("./main.jsx");
   // Decided while rendering, not in an effect after the hiding commit.
-  assert.match(main, /\{renameAfterPrivacyChange\(rename, claudeProfiles\.hideNames\) && \(\s*<Modal/);
   assert.match(main, /title=\{dialogTitle\(dialog, claudeProfiles\.hideNames\)\}/);
   assert.match(main, /claudeProfiles\.hideNames && dialog\.privateTitle\s*\? accountRedactor\(/);
   assert.equal((main.match(/accounts=\{claudeProfiles\.accounts\}/g) || []).length, 2);
   // Every confirmation that names an account or Desktop carries a masked title.
   const titled = (source) => (source.match(/privateTitle[,:]/g) || []).length;
-  assert.equal(titled(read("./account-desktops.jsx")), 2);
+  assert.equal(titled(read("./account-desktops.jsx")), 1);
   assert.equal(titled(read("./claude-accounts.jsx")), 2);
   assert.equal(titled(main), 1);
   const cards = read("./claude-accounts.jsx");

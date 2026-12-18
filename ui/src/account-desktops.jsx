@@ -7,18 +7,14 @@ import {
   ChevronUp,
   Monitor,
   Columns2,
-  Pencil,
   Power,
-  Plus,
   RefreshCw,
-  Trash2,
   X,
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
-import { LoginReturn } from "./login-return";
-import { InlineSelect } from "./inline-select";
 import { api, native, nativeAvailable } from "./api";
 import { AccountIconNumber } from "./agent-icon";
+import { AccountBrowserHeader } from "./account-browser-header";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
@@ -28,13 +24,13 @@ import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
-import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
+import { clientStorageKey, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
   activeDesktopPaneID,
   addDesktopBeside,
-  canDeleteDesktop,
+  accountInstance,
   desktopClipboardState,
   desktopInstances,
   desktopMergeNoticeTarget,
@@ -43,6 +39,7 @@ import {
   flatDesktopTooltip,
   hasDefaultDesktop,
   isMultiDesktopMode,
+  showDefaultDesktop,
   pasteActiveDesktopPane,
   readDesktopToolbarCollapsed,
   reconcileAccountDesktopPanes,
@@ -82,37 +79,14 @@ function DesktopRowAction({ label, icon: Icon, disabled, className = "", onClick
   );
 }
 
-function DesktopCreateForm({ catalog, accountID, onAccountChange, disabled, pending, onSubmit, onCancel, flat = false }) {
-  const tr = useTranslation();
+export function InstanceGroupHeader({ icon: Icon, label, accessibleLabel, expanded, active, onToggle }) {
   return (
-    <div
-      className={`desktop-create-fields ${flat ? "desktop-create-flat" : ""}`.trim()}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented) {
-          event.preventDefault();
-          onCancel();
-        }
-      }}
-    >
-      <label>
-        {tr("所属账号")}
-        <InlineSelect inline aria-label={tr("Desktop 所属账号")} value={accountID} onValueChange={onAccountChange}>
-          <option value="">{tr("在此实例中登录")}</option>
-          {(catalog?.accounts || []).map((a) => (
-            <option key={a.id} value={a.id}>{title(a)}</option>
-          ))}
-        </InlineSelect>
-      </label>
-      <div className="desktop-create-actions">
-        <button type="button" className="primary" disabled={disabled || Boolean(pending)} onClick={onSubmit}>
-          {tr("打开 Desktop")}
-        </button>
-        {flat && (
-          <button type="button" className="quiet-button" disabled={Boolean(pending)} onClick={onCancel}>
-            {tr("取消")}
-          </button>
-        )}
-      </div>
+    <div className={"account-desktop-row instance-group-header" + (active ? " active" : "")}>
+      <button type="button" className="sidebar-link" aria-label={accessibleLabel} aria-expanded={expanded} onClick={onToggle}>
+        <Icon size={17} />
+        <span className="instance-group-label">{label}</span>
+        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
     </div>
   );
 }
@@ -122,6 +96,14 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const tr = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [catalog, setCatalog] = useState(null);
+  const [browserWindows, setBrowserWindows] = useState({});
+  const [desktopRequest, setDesktopRequest] = useState(null);
+  const reportWindow = useCallback((id, shown) => {
+    setBrowserWindows(previous => !!previous[id] === shown ? previous : { ...previous, [id]: shown });
+  }, []);
+  const finishRequest = useCallback(request => {
+    setDesktopRequest(previous => previous === request ? null : previous);
+  }, []);
   const [panes, setPanes] = useState([]);
   const [pending, setPending] = useState("");
   const lock = useRef(false);
@@ -143,6 +125,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     const g = ++generation.current;
     try {
       const next = await api("/desktop-instances");
+      if (next.instances) next.instances = next.instances.map(item => accountInstance(item, next.accounts));
       // A newer request owns the rendered list, but the caller may still
       // need this response to focus a specific authorized instance.
       if (g !== generation.current) return next;
@@ -173,8 +156,20 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   }, [expanded, visible, preload, revision, refresh]);
   const focus = id => requestAnimationFrame(() =>
     document.getElementById("desktop-pane-" + id)?.querySelector("canvas")?.focus());
+  function selectBrowser(account) {
+    if (!account.running || !account.browser_only) return act(account, "browser");
+    if (lock.current) return;
+    // The guest already has a standalone browser window. Only move the
+    // workbench viewport; explicit open/URL actions still go through the job.
+    setDesktopRequest(null);
+    setPanes([originalDesktop(account)]);
+    onShow();
+    focus(account.id);
+    return true;
+  }
   async function act(account, action, beside = false, create = false, anchor = null) {
     if (lock.current) return;
+    const unassigned = account.unassigned;
     lock.current = true;
     account = originalDesktop(account);
     try {
@@ -189,11 +184,18 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         }))
       )
         return;
-      setPending(account.id || "create");
-      if (create) {
-        account = await api("/desktop-instances", {account_id: account.id});
+      setPending(account.id);
+      if (unassigned) {
+        const registered = await api("/claude-account-browsers", { account_id: account.id });
+        account = accountInstance(registered, catalogRef.current?.accounts);
         setPending(account.id);
       }
+      if (create) {
+        account = accountInstance(await api("/desktop-instances", {account_id: account.id}), catalogRef.current?.accounts);
+        setPending(account.id);
+      }
+      setDesktopRequest(action === "start" && account.running && account.browser_profile && !account.browser_only
+        ? { id: account.id } : null);
       if (action === "start" && account.id === "default") {
         setPanes((old) => (beside ? addDesktopBeside(old, account, account) : []));
         onShow();
@@ -226,6 +228,13 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         }
         if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
       }
+      // A cold start assigns a new generation. Mount only that display,
+      // otherwise the catalog refresh immediately tears down its first stream.
+      const coldBrowser = action.startsWith("browser") && !account.running;
+      if (coldBrowser) {
+        const next = await refresh();
+        account = next?.instances?.find(item => item.id === account.id) || account;
+      }
       if (action !== "stop") {
         setPanes(showAccount);
         onShow();
@@ -234,7 +243,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         setPanes((old) => removeDesktopPane(old, account.id));
         if (closingOnly) onHide();
       }
-      await refresh();
+      if (!coldBrowser) await refresh();
       if (action !== "stop") focus(account.id);
       return true;
     } catch (e) {
@@ -243,12 +252,6 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       lock.current = false;
       setPending("");
     }
-  }
-  async function rename(account, label) {
-    const updated = await api(entry(account.id) + "/metadata", { label });
-    setPanes((old) => old.map((pane) => pane.id === account.id ? { ...pane, label: updated.label } : pane));
-    await refresh();
-    return updated;
   }
   async function restoreDefault() {
     if (lock.current) return;
@@ -270,46 +273,6 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       },
     });
   }
-  async function remove(account, anchor = null) {
-    if (lock.current) return false;
-    const confirmed = await confirm({
-      title: translate("删除 {0}？", title(hideNames ? anonymousDesktop(account, translate) : account)),
-      privateTitle: translate("删除 {0}？", title(anonymousDesktop(account, translate))),
-      body: account.browser_profile
-        ? translate("删除会关闭此实例并清除 Desktop 资料。账号浏览器的登录和网站数据会保留。")
-        : account.running
-        ? translate("删除会先关闭此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。")
-        : translate("删除会移除此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。"),
-      confirm: translate("删除实例"),
-      pendingLabel: translate("正在删除…"),
-      danger: true,
-      anchor,
-      submit: async () => {
-        if (lock.current) throw new Error(translate("另一个操作仍在进行，请稍候"));
-        lock.current = true;
-        setPending(account.id);
-        try {
-          await api(entry(account.id), undefined, "DELETE");
-          saveDesktopToolbarCollapsed(toolbarKey(account.id), false);
-          if (account.id === "default") {
-            const hasOtherPanes = panesRef.current.some((pane) => pane.id !== "default");
-            setPanes((old) => removeDesktopPane(old, "default"));
-            onDefaultRemovedRef.current?.();
-            if (Boolean(visibleRef.current) && !hasOtherPanes) onHideRef.current?.();
-          } else {
-            const closingOnly = panesRef.current.length === 1 && panesRef.current[0].id === account.id;
-            setPanes((old) => removeDesktopPane(old, account.id));
-            if (closingOnly) onHideRef.current?.();
-          }
-          await refresh();
-        } finally {
-          lock.current = false;
-          setPending("");
-        }
-      },
-    });
-    return Boolean(confirmed);
-  }
   // Project only the view. Account IDs and the controller's stored names are
   // used for actions and are never replaced by a placeholder in the registry.
   const visibleCatalog = useMemo(() => !hideNames || !catalog ? catalog : {
@@ -319,75 +282,45 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   return {
     expanded,
     catalog: visibleCatalog,
+    isBrowser: pane => pane.browser_only || browserWindows[pane.id],
+    desktopRequest, finishRequest, reportWindow,
     panes: visiblePanes,
     pending,
+    selectBrowser,
     act,
-    rename,
     restoreDefault,
-    remove,
     refresh,
     hidePane: (id) => setPanes((old) => removeDesktopPane(old, id)),
     clear: () => setPanes([]),
-    expand: () => setExpanded(true),
     toggle: () => {
       setExpanded(!expanded);
     },
   };
 }
 
-export function DesktopList({ model, disabled, selected, defaultRunning = false, onDefault, onDefaultStop, onRename }) {
+export function DesktopList({ model, disabled, selected, defaultRunning = false, onDefault, onDefaultStop }) {
   const tr = useTranslation();
   const { catalog, expanded, panes, pending } = model;
-  const [creating, setCreating] = useState(false);
-  const [accountID, setAccountID] = useState("");
   const instances = desktopInstances(catalog);
   const multiMode = isMultiDesktopMode(catalog);
-  const showDefault = hasDefaultDesktop(catalog);
-  const showDelete = canDeleteDesktop(catalog);
-  const canCreate = catalog ? Boolean(catalog.supported && Array.isArray(catalog.instances)) : true;
+  const showDefault = showDefaultDesktop(catalog);
   const original = instances.find((a) => a.id === "default");
   const defaultEntry = original || { id: "default", label: tr("默认 Desktop") };
   const isDefaultRunning = Boolean(defaultEntry.running || defaultRunning);
   const defaultSelected = selected && (!panes.length || panes.some((p) => p.id === "default"));
   const showDefaultBeside = Boolean(catalog?.supported && panes.length > 0 && !panes.some((p) => p.id === "default"));
-  const hasDefaultActions = showDefaultBeside || (isDefaultRunning && Boolean(onDefaultStop)) || (Boolean(catalog?.supported) && (Boolean(onRename) || showDelete));
+  const hasDefaultActions = showDefaultBeside || (isDefaultRunning && Boolean(onDefaultStop));
   const otherInstances = catalog?.supported ? instances.filter((a) => a.id !== "default") : [];
-  useEffect(() => {
-    setCreating(false);
-    setAccountID("");
-  }, [multiMode]);
   const focusRowActions = (event) => {
     event.preventDefault();
     event.currentTarget.focus();
-    event.currentTarget.parentElement?.querySelector(".terminal-row-actions button:not(:disabled)")?.focus();
-  };
-  const toggleCreate = () => {
-    const next = !creating;
-    setCreating(next);
-    if (next) void model.refresh(true);
-  };
-  const cancelCreate = () => {
-    setCreating(false);
-    setAccountID("");
-  };
-  const restoreButton = !showDefault && !isRemoteClient() && (
-    <button type="button" className="quiet-button" disabled={disabled || Boolean(pending)}
-      onClick={() => model.restoreDefault()}>
-      {tr("恢复默认 Desktop")}
-    </button>
-  );
-  const choose = async () => {
-    if (await model.act({ id: accountID }, "start", false, true)) {
-      setCreating(false);
-      setAccountID("");
-      model.expand();
-    }
+    event.currentTarget.parentElement?.querySelector(":is(.terminal-row-actions, .instance-actions) button:not(:disabled)")?.focus();
   };
   if (!multiMode) {
     const sole = soleDesktopInstance(catalog);
     const isDefaultSole = !sole || sole.id === "default";
     const isSoleRunning = isDefaultSole ? isDefaultRunning : Boolean(sole.running);
-    const isSolePending = Boolean(pending && (pending === (sole?.id || "default") || pending === "create"));
+    const isSolePending = pending === (sole?.id || "default");
     const flatSelected = Boolean(selected);
     const hasCustomDefault = Boolean(
       isDefaultSole &&
@@ -396,7 +329,6 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
     );
     const showStop = isSoleRunning && (isDefaultSole ? Boolean(onDefaultStop) : true);
     const openSole = () => {
-      setCreating(false);
       if (isDefaultSole) onDefault();
       else void model.act(sole, "start");
     };
@@ -420,48 +352,19 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
             }}
           >
             <Monitor size={17} />
-            Claude Desktop
+            <span className="instance-group-label">Claude Desktop</span>
             {isSolePending || isSoleRunning ? (
               <span className="account-desktop-status" aria-hidden="true">
                 {isSolePending ? "…" : "●"}
               </span>
             ) : null}
           </button>
-          {(showStop || canCreate) && (
-            <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", "Claude Desktop")}>
-              {showStop && (
-                <DesktopRowAction
-                  label={tr("关闭应用")}
-                  icon={Power}
-                  disabled={Boolean(pending) || disabled}
-                  onClick={stopSole}
-                />
-              )}
-              {canCreate && (
-                <DesktopRowAction
-                  label={tr("新建 Desktop")}
-                  icon={Plus}
-                  aria-expanded={creating}
-                  disabled={Boolean(pending) || disabled}
-                  onClick={toggleCreate}
-                />
-              )}
+          {showStop && (
+            <div className="instance-actions" role="group" aria-label={tr("{0} 的操作", "Claude Desktop")}>
+              <DesktopRowAction label={tr("关闭应用")} icon={Power} disabled={Boolean(pending) || disabled} onClick={stopSole} />
             </div>
           )}
         </div>
-        {creating && canCreate && restoreButton}
-        {creating && canCreate && (
-          <DesktopCreateForm
-            catalog={catalog}
-            accountID={accountID}
-            onAccountChange={setAccountID}
-            disabled={disabled}
-            pending={pending}
-            onSubmit={choose}
-            onCancel={cancelCreate}
-            flat
-          />
-        )}
       </div>
     );
   }
@@ -471,16 +374,8 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
   const headerSelected = selected && (!expanded || !anyChildActive);
   return (
     <div className="account-desktop-nav">
-      <button
-        type="button"
-        className={`sidebar-link ${headerSelected ? "selected" : ""}`.trim()}
-        aria-expanded={expanded}
-        onClick={model.toggle}
-      >
-        <Monitor size={17} />
-        Claude Desktop{" "}
-        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
+      <InstanceGroupHeader icon={Monitor} label="Claude Desktop" expanded={expanded} active={headerSelected}
+        onToggle={model.toggle} />
       {expanded && (
         <div className="account-desktop-list">
           {showDefault && (
@@ -518,23 +413,6 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
                       onClick={(event) => onDefaultStop(defaultEntry, event.currentTarget)}
                     />
                   )}
-                  {catalog?.supported && onRename && (
-                    <DesktopRowAction
-                      label={tr("重命名")}
-                      icon={Pencil}
-                      disabled={Boolean(pending) || disabled}
-                      onClick={() => onRename(defaultEntry)}
-                    />
-                  )}
-                  {showDelete && (
-                    <DesktopRowAction
-                      label={tr("删除")}
-                      icon={Trash2}
-                      className="desktop-delete-action"
-                      disabled={Boolean(pending) || disabled}
-                      onClick={(event) => model.remove({ ...defaultEntry, running: isDefaultRunning }, event.currentTarget)}
-                    />
-                  )}
                 </div>
               )}
             </div>
@@ -542,7 +420,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
           {otherInstances.map((a) => {
               const active = selected && panes.some((p) => p.id === a.id);
               const showBeside = (panes.length > 0 || showDefault) && !panes.some((p) => p.id === a.id);
-              const hasRowActions = showBeside || a.running || Boolean(onRename) || showDelete;
+              const hasRowActions = showBeside || a.running;
               return (
                 <div className={`account-desktop-row ${active ? "active" : ""}`} key={a.id}>
                   <button
@@ -579,54 +457,11 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
                           onClick={(event) => model.act(a, "stop", false, false, event.currentTarget)}
                         />
                       )}
-                      {onRename && (
-                        <DesktopRowAction
-                          label={tr("重命名")}
-                          icon={Pencil}
-                          disabled={Boolean(pending) || disabled}
-                          onClick={() => onRename(a)}
-                        />
-                      )}
-                      {showDelete && (
-                        <DesktopRowAction
-                          label={tr("删除")}
-                          icon={Trash2}
-                          className="desktop-delete-action"
-                          disabled={Boolean(pending) || disabled}
-                          onClick={(event) => model.remove(a, event.currentTarget)}
-                        />
-                      )}
                     </div>
                   )}
                 </div>
               );
             })}
-          {canCreate && (
-            <div className="desktop-create">
-              <button
-                type="button"
-                className="sidebar-link"
-                disabled={disabled || Boolean(pending)}
-                aria-expanded={creating}
-                onClick={toggleCreate}
-              >
-                <Plus size={16} />
-                {tr("新建 Desktop")}
-              </button>
-              {creating && restoreButton}
-              {creating && (
-                <DesktopCreateForm
-                  catalog={catalog}
-                  accountID={accountID}
-                  onAccountChange={setAccountID}
-                  disabled={disabled}
-                  pending={pending}
-                  onSubmit={choose}
-                  onCancel={cancelCreate}
-                />
-              )}
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -636,17 +471,17 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
 // DesktopPane shows one Desktop instance's display. A plugin's desktop
 // application uses it too, with its own address and labels.
 export function DesktopPane({
-  account,
+  account, browserHome, desktopRequest, finishRequest, reportWindow,
   claudeDesktop = false,
   path: instancePath = entry(account.id),
   heading,
-  headerActions,
   showHeader = true,
   toolbarCollapsible = false,
   inputLabel = "Claude Desktop 输入",
   closeLabel = "关闭实例",
   ready = true,
   visible,
+  background = false,
   windowVisible = true,
   focused,
   onFocus,
@@ -678,8 +513,10 @@ export function DesktopPane({
   const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback });
   current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
+  const [tabControls, setTabControls] = useState(false);
   const [sizeError, setSizeError] = useState(false);
   const [connected, setConnected] = useState(false);
+  const streamWanted = screenVisible || (background && connected);
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
   const sizingRef = useRef(null);
@@ -702,8 +539,9 @@ export function DesktopPane({
     (collapsed ? restoreButton : collapseButton).current?.focus();
   }, [collapsed]);
   useEffect(() => {
-    if (!focused) input.current?.deactivate();
-  }, [focused]);
+    if (!focused || !screenVisible) input.current?.deactivate();
+    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+  }, [focused, screenVisible]);
   useEffect(() => {
     if (focused && screenVisible && connected) {
       const timer = setTimeout(() => {
@@ -733,15 +571,16 @@ export function DesktopPane({
     clipboardRef.current?.setVisible(clipboardState.pollingVisible);
   }, [clipboardState.pollingVisible]);
   useEffect(() => {
+    if (background) return;
     onControl(account.id, {
       focus: () => rfb.current?.focus(),
       edit: (action) => (input.current?.focused() ? input.current.edit(action) : false),
       pasteText: (text) => Boolean(input.current?.paste(text)),
     });
     return () => onControl(account.id, null);
-  }, [account.id, onControl]);
+  }, [account.id, onControl, background]);
   useEffect(() => {
-    if (!screenVisible) return;
+    if (!streamWanted) { setConnected(false); return; }
     const container = box.current;
     if (!container) return;
     let live = true,
@@ -773,8 +612,9 @@ export function DesktopPane({
     };
     const credentials = new AbortController();
     api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
-      .then(({ password, native_input, display_scale, dynamic_scale }) => {
+      .then(({ password, native_input, display_scale, dynamic_scale, browser_tabs }) => {
         if (!live) return;
+        setTabControls(Boolean(browser_tabs));
         client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
           credentials: { password },
         });
@@ -916,22 +756,26 @@ export function DesktopPane({
       clearHandshake?.();
       client?.disconnect();
     };
-  }, [account.id, account.generation, screenVisible, attempt, instancePath, claudeDesktop]);
+  }, [account.id, account.generation, streamWanted, attempt, instancePath, claudeDesktop]);
   return (
     <section
       className={`account-desktop-pane ${collapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
+      hidden={background}
       id={"desktop-pane-" + account.id}
       aria-label={title(account)}
       data-focused={focused}
       onPointerDownCapture={onFocus}
       onFocusCapture={onFocus}
     >
+      {tabControls && account.browser_profile && <AccountBrowserHeader key={account.generation}
+        id={account.id} browserHome={browserHome} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportWindow}
+        path={instancePath} visible={streamWanted} focused={focused && screenVisible} onStatus={onStatus}
+        onClose={account.browser_only ? close : undefined} />}
       {showHeader && !collapsed && (
-        <header className={[headerActions && "account-browser-header", canCollapse && "desktop-toolbar-collapsible"].filter(Boolean).join(" ") || undefined}>
+        <header className={canCollapse ? "desktop-toolbar-collapsible" : undefined}>
           <strong className="account-desktop-title" title={title(account)}>
             {heading ?? <DesktopAccountLabel account={account} />}
           </strong>
-          {headerActions}
           {onExitSplit && (
             <DesktopRowAction
               label={tr("退出分屏")}
@@ -994,9 +838,25 @@ export function DesktopPane({
   );
 }
 
+export const browserDisplayKey = browser => browser.id + ":" + browser.generation;
+
+// Keep just the last display during a quick round trip. The caller resolves
+// the key against the live catalog so stopped/replaced sessions cannot return.
+export function usePreviousBrowser(key) {
+  const [recent, setRecent] = useState([]);
+  useEffect(() => {
+    if (!key) { setRecent([]); return; }
+    setRecent(old => [key, ...old.slice(0, 1)]);
+    const timer = setTimeout(() => setRecent([key]), 5000);
+    return () => clearTimeout(timer);
+  }, [key]);
+  return key && recent.find(item => item !== key);
+}
+
 export const DesktopPanes = forwardRef(function DesktopPanes(
   {
     model,
+    browserHome,
     ready = true,
     visible,
     windowVisible = true,
@@ -1008,12 +868,8 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     onStatus,
     onFallback,
     onDetails,
-    proxySources = [],
-    authorizeAccount,
-    enrollmentID,
-    enrollmentAccountID,
-    loginBrowsers,
-    cancelLogin,
+    retainedBrowser,
+    background = false,
     renderDefault,
     defaultControl,
     onActivePane,
@@ -1035,6 +891,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   }, []);
   const defaultEntry = model.catalog?.instances?.find((item) => item.id === "default") || { id: "default", label: tr("默认 Desktop") };
   const panes = model.panes.length ? model.panes : [defaultEntry];
+  const displays = retainedBrowser && !background ? [...panes, retainedBrowser] : panes;
   const hasDefaultPane = panes.some((pane) => pane.id === "default");
   const showDefaultHeader = panes.length > 1;
   const defaultCollapsed = showDefaultHeader && defaultToolbarCollapsed;
@@ -1071,7 +928,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   const paneUploads = uploads.filter((item) => item.desktop && paneIDs.has(item.desktop));
   const directoryRequest = paneUploads.find((item) => item.directory && item.id !== closedChooser);
   return (
-    <div className="account-desktop-shell">
+    <div className="account-desktop-shell" hidden={background}>
       {desktopUpdating && !hasDefaultPane && (
         <div className="desktop-progress" role="status">
           <RefreshCw size={16} className="spin" />
@@ -1110,7 +967,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             }}
           />
         )}
-        {panes.map((a) => {
+        {displays.map((a) => {
           if (a.id === "default") {
             return (
               <section
@@ -1164,41 +1021,20 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
               </section>
             );
           }
-          const node = a.proxy_node_id && proxySources.flatMap(source => source.nodes).find(item => item.id === a.proxy_node_id);
-          const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
-          const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
-          const run = Boolean(model.pending) || !ready || desktopUpdating;
-          const enrolling = enrollmentID && enrollmentAccountID === a.account_id;
-          const authorizing = enrolling || loginBrowsers.includes(a.id);
-          const cancelEnrollment = () => cancelLogin().catch(error => onStatus(error.message));
+          const hidden = background || a === retainedBrowser;
           return <DesktopPane
-            key={a.id}
-            account={a}
-            heading={a.browser_profile && <span className="account-browser-heading">
-              <DesktopAccountLabel account={a} />
-              <small title={route}>{tr("账号出口")} · {route}{node?.blocked_reason || node?.relay_required ? " · " + tr("已绑定节点不可用") : ""}</small>
-            </span> || undefined}
-            headerActions={a.browser_profile && <span className="account-browser-actions">
-              <button disabled={run} onClick={() => model.act(a, "browser")}
-                title={tr("打开账号浏览器")}>{tr("浏览器")}</button>
-              <button disabled={run || blocked} onClick={() => model.act(a, "browser-ip")}
-                title="IP.SB">{tr("查询出口 IP")}</button>
-              <button disabled={run || blocked} onClick={() => model.act(a, "browser-claude")}>claude.ai</button>
-              {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
-                onClick={() => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message))}>{tr("授权 Code")}</button>}
-              {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
-                onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
-              {authorizing && <LoginReturn onCancelLogin={enrolling && !run ? cancelEnrollment : undefined} />}
-              {authorizing && <button disabled={run || blocked}
-                onClick={() => model.act(a, "browser-resume")}>{tr("返回 Code 授权页")}</button>}
-              {enrolling && <button disabled={run} onClick={cancelEnrollment}>{tr("取消授权")}</button>}
-            </span> || undefined}
+            key={a.browser_only ? browserDisplayKey(a) : a.id}
+            background={hidden}
+            account={a} browserHome={browserHome}
+            desktopRequest={model.desktopRequest?.id === a.id ? model.desktopRequest : null}
+            finishRequest={model.finishRequest} reportWindow={model.reportWindow}
+            showHeader={!a.browser_profile}
             toolbarCollapsible={a.number > 0}
             claudeDesktop={!a.browser_only}
             ready={ready && !(desktopUpdating && !a.browser_only)}
-            visible={visible}
+            visible={visible && !hidden}
             windowVisible={windowVisible}
-            focused={activePaneID === a.id}
+            focused={!hidden && activePaneID === a.id}
             onFocus={() => setFocusedID(a.id)}
             keyboard={keyboard}
             systemClipboard={systemClipboard}

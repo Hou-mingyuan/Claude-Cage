@@ -58,7 +58,7 @@ test("macOS keeps Cmd shortcuts in terminal and browser", () => {
   assert.equal(resolveWorkbenchShortcut(ctrl("d"), ctx), null);
 });
 
-test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O/Shift+N and rejects Shift variants where unintended", () => {
+test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O and rejects Shift variants where unintended", () => {
   const ctx = { isMac: false, hasCurrentTab: true, switchTabCount: 2 };
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("t"), ctx), { type: "new-page" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("w"), ctx), { type: "close-tab" });
@@ -66,7 +66,7 @@ test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O/Shift+N and rejects Shift 
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("d"), ctx), { type: "add-favorite" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("h"), ctx), { type: "show-history" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("O", { shiftKey: true }), ctx), { type: "show-favorites" });
-  assert.deepEqual(resolveWorkbenchShortcut(ctrl("N", { shiftKey: true }), ctx), { type: "new-incognito" });
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("N", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("D", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("L", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("W", { shiftKey: true }), ctx), null);

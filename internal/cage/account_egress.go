@@ -598,39 +598,3 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	io.Copy(peer, upstream)
 }
-
-func (c *GateClient) PrepareAccountNode(ctx context.Context, id string) (string, error) {
-	if !validNodeID(id) {
-		return "", errors.New("代理节点标识无效")
-	}
-	_, err := c.request(ctx, &gateCommand{Action: "account-node", Node: id})
-	return filepath.Join(filepath.Dir(c.record.Socket), "n-"+id), err
-}
-
-// CheckAccountNode runs the same policy check a connection through this node
-// would run. It returns only readiness and does not select a different exit.
-func (c *GateClient) CheckAccountNode(ctx context.Context, id string) error {
-	socket, err := c.PrepareAccountNode(ctx, id)
-	if err != nil {
-		return err
-	}
-	transport := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://account-node/ready", nil)
-	if err != nil {
-		return err
-	}
-	response, err := (&http.Client{Transport: transport}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		return ErrGateClosed
-	}
-	return nil
-}

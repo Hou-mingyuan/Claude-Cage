@@ -101,7 +101,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			defer s.op.Unlock()
 			if selection.ID != "" {
 				a, err := s.accountForRoute(selection.ID)
-				if err == nil && a.Source == "managed" && s.accountDesktopsSupported() && !a.BrowserProfile {
+				if err == nil && a.Source == "managed" && s.accountDesktopsSupported() && !a.hasBrowser() {
 					a, err = s.prepareAccountBrowser(a.ID, a.guestID())
 				}
 				if err != nil {
@@ -113,12 +113,6 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					}
 					s.requestCLIBrowser(hostCLIFocus{Desktop: a.BrowserInstanceID})
 					return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
-				}
-				if a.ProxyNodeID != "" {
-					if err = s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
-						return err
-					}
-					data["route"] = a.ID
 				}
 				data["account"] = a.ID
 			}

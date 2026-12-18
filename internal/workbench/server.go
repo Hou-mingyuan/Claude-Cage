@@ -30,42 +30,42 @@ import (
 )
 
 type Server struct {
-	clientState                                      desktopclient.State
-	shellLoginWatch                                  shellLoginWatchState
-	desktopCatalogRevision                           atomic.Uint64
-	desktopLoginWatch                                desktopWatchState
-	desktopAction                                    func(context.Context, string, claudeAccount, string) error
-	claudeDesktopHooks                               *claudeDesktopTestHooks
-	desktopViews                                     displayViewDemand
-	desktopDisplayUpdate                             func(bool) error
-	mobileDesktopGuestFiles                          func(context.Context, string, string, io.Reader, string) (map[string]any, error)
-	browserViews                                     displayViewDemand
-	desktopStatus                                    desktopStatusCache
-	clipboardSelections                              clipboardSelections
-	clipboardCancel                                  context.CancelFunc
-	clipboardDone                                    chan struct{}
-	clipboardDesktop                                 string
-	clipboardGuestSession                            string
-	agentAwake                                       agentAwakeController
-	phones                                           mobilePairing
-	instanceID                                       string
-	clientOnly                                       bool
-	desktopEntry                                     bool
-	appUpdateConfigPath                              string
-	windowOwners                                     map[int]bool
-	remote                                           *desktopclient.Gateway
-	account                                          *localAccount
-	identity                                         ControllerIdentity
-	guestManifest                                    *cage.GuestManifest
-	guestUpdateRequired                              bool
-	guestUpdateError                                 string
-	storageRecoveryError                             string
-	missingStorageDirectory                          string
-	closing                                          bool
-	shutdown                                         func()
-	claudeAccounts                                   claudeAccountManager
-	tokenUsage                                       tokenUsageService
-	accountNetworks                                  accountNetworks
+	clientState             desktopclient.State
+	shellLoginWatch         shellLoginWatchState
+	desktopCatalogRevision  atomic.Uint64
+	desktopLoginWatch       desktopWatchState
+	desktopAction           func(context.Context, string, claudeAccount, string) error
+	claudeDesktopHooks      *claudeDesktopTestHooks
+	desktopViews            displayViewDemand
+	desktopDisplayUpdate    func(bool) error
+	mobileDesktopGuestFiles func(context.Context, string, string, io.Reader, string) (map[string]any, error)
+	browserViews            displayViewDemand
+	desktopStatus           desktopStatusCache
+	clipboardSelections     clipboardSelections
+	clipboardCancel         context.CancelFunc
+	clipboardDone           chan struct{}
+	clipboardDesktop        string
+	clipboardGuestSession   string
+	agentAwake              agentAwakeController
+	phones                  mobilePairing
+	instanceID              string
+	clientOnly              bool
+	desktopEntry            bool
+	appUpdateConfigPath     string
+	windowOwners            map[int]bool
+	remote                  *desktopclient.Gateway
+	account                 *localAccount
+	identity                ControllerIdentity
+	guestManifest           *cage.GuestManifest
+	guestUpdateRequired     bool
+	guestUpdateError        string
+	storageRecoveryError    string
+	missingStorageDirectory string
+	closing                 bool
+	shutdown                func()
+	claudeAccounts          claudeAccountManager
+	tokenUsage              tokenUsageService
+
 	favoriteStore                                    favoriteStore
 	guestThemeMu                                     sync.Mutex
 	browserControl                                   *browserClient
@@ -315,6 +315,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-account-browsers", s.newAccountBrowser)
+	mux.HandleFunc("DELETE /api/claude-account-browsers/{id}", s.removeAccountBrowser)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)

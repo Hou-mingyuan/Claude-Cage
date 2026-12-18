@@ -107,49 +107,39 @@ def resolve_language(env=None, runtime_dir="", env_file="/etc/workbench/browser.
     return "en-US"
 
 
-def native_language(lang):
-    locale = os.getenv("LC_ALL") or os.getenv("LANG")
-    return lang == "en-US" and language_from_locale(locale) == lang
+def firefox_profile():
+    return Path.home() / ".mozilla/firefox/default"
 
 
-def save_language_prefs(profile_dir, lang):
-    default_dir = Path(profile_dir) / "Default"
-    prefs_path = default_dir / "Preferences"
-    # Debian Chromium already starts with en-US,en in this locale. Let it
-    # initialise a new profile itself, but still repair old single-tag profiles.
-    try:
-        data = json.loads(prefs_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        data = {}
-    except (OSError, ValueError):
-        # Leave recovery of unreadable preferences to Chromium.
-        return
-    if not isinstance(data, dict):
-        return
-    intl = data.get("intl")
-    if not isinstance(intl, dict):
-        intl = {}
-        data["intl"] = intl
-    # A stock Chromium lists the base language after a regional tag (en-US, en).
-    required = list(dict.fromkeys([lang, lang.split("-")[0]]))
-    default = native_language(lang)
-    changed = False
-    for key in ("accept_languages", "selected_languages"):
-        current = intl.get(key)
-        # Chromium can omit a preference when it matches the default.
-        if current is None and default:
-            continue
-        if isinstance(current, str) and current.split(",")[:len(required)] == required:
-            continue
-        intl[key] = ",".join(required)
-        changed = True
-    if not changed:
-        return
-    default_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = prefs_path.with_name("Preferences.tmp")
-    tmp_path.write_text(json.dumps(data), encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, prefs_path)
+def save_language_prefs(profile_dir, lang, tabs=False):
+    profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    prefs = {
+        "intl.accept_languages": ",".join(dict.fromkeys([lang, lang.split("-")[0]])),
+        "intl.locale.requested": lang,
+        "browser.shell.checkDefaultBrowser": False,
+        "browser.aboutwelcome.enabled": False,
+        "browser.startup.homepage_override.mstone": "ignore",
+        "browser.startup.page": 0,
+        "browser.startup.couldRestoreSession.count": -1,
+        "browser.sessionstore.resume_from_crash": False,
+        "network.trr.mode": 5,
+        "network.http.http3.enable": False,
+        "media.peerconnection.enabled": False,
+    }
+    if tabs:
+        prefs["toolkit.legacyUserProfileCustomizations.stylesheets"] = True
+        prefs["browser.tabs.closeWindowWithLastTab"] = False
+        prefs["browser.tabs.warnOnClose"] = False
+    # Keep unrelated user preferences, including any existing user.js entries.
+    path = profile_dir / "user.js"
+    existing = path.read_text() if path.exists() else ""
+    lines = [line for line in existing.splitlines()
+             if not any(line.startswith('user_pref("' + key + '",') for key in prefs)]
+    lines.extend(f'user_pref("{key}", {json.dumps(value)});' for key, value in prefs.items())
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", dir=profile_dir, delete=False) as out:
+        out.write("\n".join(lines) + "\n")
+    os.replace(out.name, path)
 
 
 def clean_environment(env=None):
@@ -157,17 +147,10 @@ def clean_environment(env=None):
     return {k: v for k, v in source.items() if not k.upper().startswith("CAGE_")}
 
 
-def browser_flags(profile_dir, lang):
-    # This is an interactive browser without a debugging transport. Keep
-    # Chromium's own Blink defaults and isolate the account and network.
-    flags = [
-        "--user-data-dir=" + str(profile_dir),
-        "--disable-quic",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-    ]
-    if not native_language(lang):
-        flags.append("--lang=" + lang)
-    return flags
+def browser_flags(profile_dir):
+    # Firefox forwards subsequent URLs to this same profile over the
+    # account's D-Bus session. Do not enable remote debugging here.
+    return ["--profile", str(profile_dir)]
 
 
 def sign_in(url):
@@ -199,7 +182,7 @@ MAX_ADDRESS = 8192
 def browser_address(address):
     if len(address.encode("utf-8")) > MAX_ADDRESS or any(c.isspace() or ord(c) < 32 for c in address):
         raise ValueError("invalid browser address")
-    if address in ("", "about:blank"):
+    if address in ("", "about:blank", "about:newtab"):
         return address
     url = urlsplit(address)
     if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.password is not None:
@@ -256,7 +239,7 @@ def account_opener(args):
 
 
 def close_browser_windows(children):
-    # Closing a top-level window lets Chromium flush cookies on normal exit.
+    # Closing a top-level window lets Firefox flush cookies on normal exit.
     # The same display can also contain Electron and other applications.
     from Xlib import X, display, error, protocol
     try:
@@ -282,33 +265,50 @@ def close_browser_windows(children):
         pass
 
 
-def serve_account_browser(browser_only):
+def serve_account_browser(browser_only, tabs=False):
     # This process inherits the selected Desktop display, keyring and network
     # namespace. Only its workspace user can reach this filesystem socket.
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    profile = Path.home() / ".config/chromium"
-    browser = shutil.which("chromium") or shutil.which("google-chrome-stable")
+    profile = firefox_profile()
+    browser = shutil.which("firefox-esr")
     if not browser:
         return 1
     lang = resolve_language(os.environ, str(runtime))
     env = clean_environment()
     env.pop("CLAUDE_CONFIG_DIR", None)
-    flags = browser_flags(profile, lang)
+    flags = browser_flags(profile)
     children = []
+    if tabs:
+        # Only the opener can submit a saved login URL. It stays off argv and
+        # never enters the display's tab stream.
+        save_language_prefs(profile, lang, tabs=True)
+        controller = subprocess.Popen(
+            ["/usr/bin/node", str(Path(__file__).with_name("account-tabs.mjs")),
+             "browser" if browser_only else "desktop"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+        )
+        children.append(controller)
 
     def open_address(address):
         nonlocal children
         address = browser_address(address)
+        if tabs:
+            import select
+            controller.stdin.write((json.dumps(address) + "\n").encode())
+            controller.stdin.flush()
+            if not select.select([controller.stdout], [], [], 20)[0] or controller.stdout.readline() != b"1\n":
+                raise OSError("browser could not open the page")
+            return
         children = [child for child in children if child.poll() is None]
         if not children:
             save_language_prefs(profile, lang)
         elif not address and browser_only:
             return
         child = subprocess.Popen(
-            [browser, *flags, address or "about:blank"], env=env,
+            [browser, *flags, "--new-tab" if children else "--new-window", address or "about:newtab"], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        # Chromium normally forwards a new tab to its profile's existing
+        # Firefox normally forwards a new tab to its profile's existing
         # process and exits. Report an immediate startup or forwarding error.
         try:
             code = child.wait(timeout=0.5)
@@ -360,7 +360,7 @@ def serve_account_browser(browser_only):
             signal.signal(signal.SIGTERM, stop)
             if browser_only:
                 open_address("")
-            while not browser_only or any(child.poll() is None for child in children):
+            while (not tabs and not browser_only) or any(child.poll() is None for child in children):
                 for key, (_, deadline) in list(pending.items()):
                     if deadline <= time.monotonic():
                         del pending[key]
@@ -383,7 +383,10 @@ def serve_account_browser(browser_only):
             running = [child for child in children if child.poll() is None]
             if running:
                 try:
-                    close_browser_windows(running)
+                    if tabs:
+                        controller.stdin.close()
+                    else:
+                        close_browser_windows(running)
                     deadline = time.monotonic() + 3
                     for child in running:
                         child.wait(timeout=max(0, deadline - time.monotonic()))
@@ -410,27 +413,27 @@ def main(address):
         return 2
     if claude_desktop_update(url) and request_workbench("--desktop-update"):
         return 0
-    browser = shutil.which("chromium") or shutil.which("google-chrome-stable")
+    browser = shutil.which("firefox-esr")
     if not browser:
         return 1
     temporary = os.environ["XDG_RUNTIME_DIR"]
     lang = resolve_language(os.environ, temporary)
     env = clean_environment(os.environ)
-    regular = Path.home() / ".config/chromium"
+    regular = firefox_profile()
     if Path(temporary, "account-browser").is_file():
         return send_account_address(Path(temporary, "account-browser.sock"), address)
     try:
         save_language_prefs(regular, lang)
     except OSError:
         pass
-    os.execve(browser, [browser, *browser_flags(regular, lang), address], env)
+    os.execve(browser, [browser, *browser_flags(regular), address], env)
 
 
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        if len(args) == 2 and args[0] == "--serve" and args[1] in ("browser", "start"):
-            sys.exit(serve_account_browser(args[1] == "browser"))
+        if len(args) == 2 and args[0] in ("--serve", "--serve-tabs") and args[1] in ("browser", "start"):
+            sys.exit(serve_account_browser(args[1] == "browser", args[0] == "--serve-tabs"))
         if args and args[0] == "--account-id":
             result = account_opener(args[1:])
             if result == 1:

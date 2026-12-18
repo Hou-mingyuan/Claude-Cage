@@ -50,6 +50,7 @@ type terminalSession struct {
 	cmd                   *exec.Cmd
 	file                  terminalPTY
 	history               []byte
+	historyStorage        []byte
 	outputEnd             uint64
 	viewEpoch             context.Context
 	viewGeneration        string
@@ -316,7 +317,7 @@ func (t *terminalSession) subscribe() *terminalSubscription {
 const terminalLoginHistory = "邮箱验证码请填回原登录网页。只有 Claude Code 授权码才填入终端。\r\n"
 
 func (t *terminalSession) subscribeLocked(tail []byte) *terminalSubscription {
-	channel := make(chan []byte, 64)
+	channel := make(chan []byte, 1)
 	if t.closed {
 		close(channel)
 	} else {
@@ -429,6 +430,42 @@ func (m *loginErrorMatcher) observe(chunk []byte) loginFailure {
 	return "unknown"
 }
 
+// Preserve the previous 64 full PTY reads of headroom, measured in bytes:
+// a command listing hundreds of short lines can fit in a single read.
+const terminalOutputLimit = 1 << 20
+
+// The session lock serializes all sends and closes. Each viewer has one
+// slot. Taking it back gives us exclusive ownership of that viewer's batch
+// until we send it again. A reader that already took it cannot see an append.
+func (t *terminalSession) publishLocked(data []byte) {
+	var first []byte
+	for ch := range t.clients {
+		select {
+		case pending := <-ch:
+			size := len(pending) + len(data)
+			if size > terminalOutputLimit {
+				ch <- pending
+				close(ch)
+				delete(t.clients, ch)
+				continue
+			}
+			if size > cap(pending) {
+				grown := make([]byte, len(pending), min(terminalOutputLimit, max(size, 2*cap(pending))))
+				copy(grown, pending)
+				pending = grown
+			}
+			ch <- append(pending, data...)
+		default:
+			if first == nil {
+				// Share the initial read, but never its spare capacity.
+				first = bytes.Clone(data)
+				first = first[:len(first):len(first)]
+			}
+			ch <- first
+		}
+	}
+}
+
 func (t *terminalSession) read() loginFailure {
 	failure := loginFailure("unknown")
 	var matcher loginErrorMatcher
@@ -445,18 +482,7 @@ func (t *terminalSession) read() loginFailure {
 			} else if failure == "unknown" {
 				failure = matcher.observe(buffer[:n])
 			}
-			var chunk []byte
-			if len(t.clients) != 0 {
-				chunk = bytes.Clone(buffer[:n])
-			}
-			for channel := range t.clients {
-				select {
-				case channel <- chunk:
-				default:
-					close(channel)
-					delete(t.clients, channel)
-				}
-			}
+			t.publishLocked(buffer[:n])
 			t.mu.Unlock()
 		}
 		if err != nil {

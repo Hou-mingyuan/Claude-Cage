@@ -323,11 +323,20 @@ func TestCloudBackgroundLoginUsesDedicatedBrowser(t *testing.T) {
 		}
 		return claudeGuestSnapshot{LoggedIn: true, Email: "cloud@example.org"}, nil
 	}
+	inspecting, release := make(chan struct{}), make(chan struct{})
 	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
 		if strings.Contains(command, "claude-account login") && strings.Contains(command, "ACCOUNT_BROWSER=") {
 			return "read confirmation"
 		}
-		return "exit 1"
+		if strings.Contains(command, "desktop-profiles") && strings.Contains(command, "MainPID") {
+			close(inspecting)
+			<-release
+			return "echo '{}'"
+		}
+		if strings.Contains(command, "exec bash -i") {
+			return "exec cat"
+		}
+		return "echo '{}'"
 	})
 	t.Cleanup(func() { s.beginClose(); s.terminals.close(); s.activities.Wait() })
 	w := request(s, "POST", "/api/terminals", s.origin, `{"kind":"claude-login","background_login":true,"login_proxy_node":""}`, true)
@@ -351,5 +360,67 @@ func TestCloudBackgroundLoginUsesDedicatedBrowser(t *testing.T) {
 	a := list.find(session.Account)
 	if err != nil || a == nil || a.Status != "ready" || a.BrowserInstanceID != opened || list.PendingLogin != "" || s.terminals.get(session.ID) != nil {
 		t.Fatal("login did not return a bound account", list, err)
+	}
+
+	// Returning to account management refreshes the desktop catalog. A slow
+	// SSH read must not prevent opening a terminal with the account just added.
+	listed := make(chan int, 1)
+	go func() { listed <- request(s, "GET", "/api/desktop-instances", s.origin, "", true).Code }()
+	select {
+	case <-inspecting:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("desktop inspection did not start")
+	}
+	payload, _ := json.Marshal(map[string]string{"kind": "claude", "workspace": project, "claude_account_id": a.ID})
+	w = request(s, "POST", "/api/terminals", s.origin, string(payload), true)
+	close(release)
+	if code := <-listed; code != http.StatusOK {
+		t.Fatalf("desktop catalog: %d", code)
+	}
+	var next struct {
+		Kind    string
+		Account string `json:"claude_account_id"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &next) != nil || next.Kind != "claude" || next.Account != a.ID {
+		t.Fatalf("new terminal after login: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDesktopRefreshDiscardsOutdatedLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event bool
+	}{{"poll", false}, {"notification", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			id := strings.Repeat("b", 24)
+			var first atomic.Bool
+			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
+				email := "current@example.org"
+				if first.CompareAndSwap(false, true) {
+					// The desktop was reassigned while inspection was in flight.
+					if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingDesktop: id}); err != nil {
+						t.Error(err)
+					}
+					email = "old@example.org"
+				}
+				return `echo '{"` + id + `":{"running":true,"identity":{"logged_in":true,"email":"` + email + `","organization":"org"}}}'`
+			})
+			if _, err := s.refreshDesktopCatalog(t.Context(), tc.event); err != nil {
+				t.Fatal(err)
+			}
+			list, err := s.loadClaudeAccounts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.event {
+				if len(list.Accounts) != 1 || list.Accounts[0].Email != "current@example.org" || list.Accounts[0].DesktopInstanceID != id {
+					t.Fatal("lost current login", list)
+				}
+			} else if len(list.Accounts) != 0 || list.PendingDesktop != id {
+				t.Fatal("stale desktop identity was enrolled", list)
+			}
+		})
 	}
 }

@@ -8,27 +8,34 @@ import { Modal } from "./modal";
 
 // Switch views only. Reopening the OAuth URL here discards the original
 // verification form, and forwarding a mail link can cross account boundaries.
-export function LoginReturn({ tab, windows = [], tabs = [], select, focus, onCancelLogin }) {
+export function LoginReturn({ tab, windows = [], tabs = [], select, focus }) {
   const tr = useTranslation();
   const [anchor, setAnchor] = useState(null);
+  const verification = tab?.emailVerification;
+  if (tab && !verification && (!windows.length || tab.login || tab.kind !== "web")) return null;
+  const originalTabs = verification ? tabs.filter(item => item.id !== tab.id && !item.emailVerification &&
+    (item.login || /^https:\/\/claude\.(ai|com)\/(cai\/)?login([/?#]|$)/.test(item.url))) : [];
+  const label = windows.length || originalTabs.length ? tr("返回登录窗口") : tr("邮箱验证");
+  return <>
+    <button type="button" aria-haspopup="dialog" onClick={event => setAnchor(event.currentTarget)}>{label}</button>
+    {anchor && <LoginReturnDialog anchor={anchor} tab={tab} windows={windows} originalTabs={originalTabs}
+      select={select} focus={focus} close={() => setAnchor(null)} />}
+  </>;
+}
+
+export function LoginReturnDialog({ anchor, tab, windows = [], originalTabs = [], select, focus, close, onCancelLogin }) {
+  const tr = useTranslation();
   const [status, setStatus] = useState(0);
   const verification = tab?.emailVerification;
   useEffect(() => {
-    if (!anchor || !verification) return;
+    if (!verification) return;
     let live = true;
     api("/browser/login-status", { id: tab.id }).then(result => {
       if (live && result.status) setStatus(result.status);
     }).catch(() => {}); // Earlier agents do not expose resource timing.
     return () => { live = false; };
-  }, [anchor, verification, tab?.id]);
-  if (tab && !verification && (!windows.length || tab.login || tab.kind !== "web")) return null;
-  const originalTabs = verification ? tabs.filter(item => item.id !== tab.id && !item.emailVerification &&
-    (item.login || /^https:\/\/claude\.(ai|com)\/(cai\/)?login([/?#]|$)/.test(item.url))) : [];
-  const close = () => { setAnchor(null); setStatus(0); };
-  const label = windows.length || originalTabs.length ? tr("返回登录窗口") : tr("邮箱验证");
-  return <>
-    <button type="button" aria-haspopup="dialog" onClick={event => setAnchor(event.currentTarget)}>{label}</button>
-    {anchor && createPortal(<Modal title={tr("邮箱验证")} anchor={anchor} onClose={close}>
+  }, [verification, tab?.id]);
+  return createPortal(<Modal title={tr("邮箱验证")} anchor={anchor} onClose={close}>
       <div className="modal-body login-return">
         {status > 0 && <p role="status">{tr("邮箱验证失败（HTTP {0}）", status)}</p>}
         <p>{tr(signInHistoryHint)}</p>
@@ -41,6 +48,5 @@ export function LoginReturn({ tab, windows = [], tabs = [], select, focus, onCan
           {item.title} {originalTabs.length > 1 && index + 1}
         </button>)}
       </div>
-    </Modal>, document.body)}
-  </>;
+    </Modal>, document.body);
 }

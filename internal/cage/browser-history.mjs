@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
+import { isClaudeSignIn } from "./browser-login.mjs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const validModes = new Set(["list", "delete", "clear"]);
 const validRanges = new Map([
@@ -112,6 +114,7 @@ export class PhoneHistoryStore {
     this.queues = new Map();
   }
   file(profile) {
+    if (profile === "default") return join(this.directory, "history.json");
     if (typeof profile !== "string" || !/^[a-f0-9]{64}$/.test(profile)) {
       throw new Error("手机浏览器资料无效");
     }
@@ -127,6 +130,29 @@ export class PhoneHistoryStore {
     });
     return task;
   }
+  // Called before the first desktop launch, before any Firefox visit is recorded.
+  // An empty history is also a user choice. Never refill it on later starts.
+  async importChromium(source) {
+    if (existsSync(this.file("default")) || !existsSync(source)) return;
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(source, { readOnly: true });
+    try {
+      // Chromium stores microseconds since 1601. The workbench uses Unix milliseconds.
+      const rows = db.prepare(`SELECT url, substr(title,1,300) AS title, visit_count AS visitCount,
+        last_visit_time / 1000 - 11644473600000 AS lastVisitTime FROM urls
+        WHERE hidden = 0 AND last_visit_time > 11644473600000000 AND length(url) <= 16384
+        ORDER BY last_visit_time DESC LIMIT ?`).all(phoneHistoryLimit);
+      const items = sanitizeItems(rows, phoneHistoryLimit).filter(({ url }) => {
+        if (isClaudeSignIn(url, true)) return false;
+        const address = new URL(url);
+        const fields = [...address.searchParams.keys(), ...new URLSearchParams(address.hash.slice(1)).keys()];
+        return !fields.some(name => /^(?:code|token|access_token|id_token|refresh_token|password)$/i.test(name));
+      });
+      await this.write("default", items);
+    } finally {
+      db.close();
+    }
+  }
   async read(profile) {
     const path = this.file(profile);
     try {
@@ -139,8 +165,7 @@ export class PhoneHistoryStore {
   }
   async write(profile, items) {
     const path = this.file(profile);
-    const dir = join(this.directory, profile);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const next = path + ".phone-next";
     await writeFile(next, JSON.stringify({ items }), { mode: 0o600 });
     await rename(next, path);
