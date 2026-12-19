@@ -12,7 +12,7 @@ export function accountInstance(item, accounts) {
 // display through the registry on first use, never by guessing a display ID.
 export function accountBrowsers(catalog) {
   const bound = (catalog?.instances || []).filter(item => item.browser_profile);
-  const accounts = catalog?.accounts || [];
+  const accounts = (catalog?.accounts || []).filter(owner => !owner.browser_removed);
   const byOwner = new Map(bound.map(item => [item.account_id, item]));
   const rows = accounts.map(owner => byOwner.get(owner.id) ||
     { ...owner, account_id: owner.id, running: false, unassigned: true });

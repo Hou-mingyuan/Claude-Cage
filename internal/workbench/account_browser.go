@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,7 +15,71 @@ const (
 	accountBrowserClaudePage = "https://claude.ai/"
 )
 
-var errAccountBrowserIdentity = errors.New("登录身份与账号浏览器不匹配，请使用对应账号重新授权。")
+var errAccountBrowserIdentity = errors.New("登录身份与浏览器不匹配，请使用对应账号重新授权。")
+
+// Registry order is the same order the sidebar shows. Closing a window
+// does not change the destination of public links.
+func (s *Server) firstBrowser(list *claudeAccountList) (id string, changed bool, err error) {
+	for _, a := range list.Accounts {
+		if a.BrowserRemoved {
+			continue
+		}
+		if a.hasBrowser() {
+			return a.BrowserInstanceID, false, nil
+		}
+		id, err = s.configureAccountBrowser(list, a.ID, "")
+		return id, true, err
+	}
+	if list.UnboundBrowser != "" {
+		return list.UnboundBrowser, false, nil
+	}
+	list.UnboundBrowser = randomToken()[:24]
+	return list.UnboundBrowser, true, nil
+}
+
+// The caller holds the operation lock through delivery. Account-specific
+// links never fall back to another owner's profile.
+func (s *Server) browserForLink(accountID string) (claudeAccount, error) {
+	if accountID != "" {
+		a, err := s.accountForRoute(accountID)
+		if err != nil || a.hasBrowser() {
+			return a, err
+		}
+		return s.prepareAccountBrowser(accountID, a.guestID())
+	}
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return claudeAccount{}, err
+	}
+	id, changed, err := s.firstBrowser(&list)
+	if err == nil && changed {
+		err = s.saveClaudeAccounts(list)
+	}
+	if err != nil {
+		return claudeAccount{}, err
+	}
+	return *list.displayOwner(id), nil
+}
+
+func (s *Server) openBrowserLink(ctx context.Context, accountID, address string) ([]byte, error) {
+	if _, err := validateBrowserHome(address); err != nil && address != "about:blank" {
+		return nil, browserInputError{errors.New("浏览器网址无效")}
+	}
+	if !s.op.TryLock() {
+		return nil, errBrowserBusy
+	}
+	defer s.op.Unlock()
+	a, err := s.browserForLink(accountID)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.openAccountBrowserPage(ctx, a, address); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]string{"desktop_instance_id": a.BrowserInstanceID, "account_id": a.ID})
+}
 
 func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	var input struct {
@@ -30,7 +95,7 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.accountDesktopsSupported() {
-		http.Error(w, "此环境尚未支持账号浏览器", http.StatusNotImplemented)
+		http.Error(w, "此环境尚未支持浏览器", http.StatusNotImplemented)
 		return
 	}
 	if !s.op.TryLock() {
@@ -44,8 +109,13 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	list, err := s.loadClaudeAccounts()
 	if err == nil {
 		var id string
-		id, err = s.configureAccountBrowser(&list, input.AccountID, input.Label)
-		if err == nil {
+		changed := true
+		if input.AccountID == "" && input.Label == "" {
+			id, changed, err = s.firstBrowser(&list)
+		} else {
+			id, err = s.configureAccountBrowser(&list, input.AccountID, input.Label)
+		}
+		if err == nil && changed {
 			err = s.saveClaudeAccounts(list)
 		}
 		if err == nil {
@@ -56,46 +126,73 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	requestError(w, err)
 }
 
+// All first registrations, including passive Code and Desktop discovery,
+// inherit the unbound display before the new catalog is published.
+func (list *claudeAccountList) addAccount(account claudeAccount) *claudeAccount {
+	list.Accounts = append(list.Accounts, account)
+	list.claimFirstBrowser()
+	return &list.Accounts[len(list.Accounts)-1]
+}
+
+func (list *claudeAccountList) claimFirstBrowser() {
+	if list.UnboundBrowser == "" || len(list.Accounts) != 1 {
+		return
+	}
+	a := &list.Accounts[0]
+	// An existing Firefox or numbered Desktop already owns a private HOME.
+	if a.BrowserProfile || validClaudeID(a.DesktopInstanceID) {
+		return
+	}
+	a.bindBrowser(list.UnboundBrowser)
+	list.UnboundBrowser = ""
+}
+
+func (a *claudeAccount) bindBrowser(id string) {
+	// Earlier Code archives still use the original settings directory.
+	if a.Source == "managed" && a.ProfileID != "" && a.ProfileID != a.ID {
+		a.ArchivedCode = true
+	}
+	a.BrowserProfile, a.BrowserInstanceID = true, id
+}
+
 func (s *Server) configureAccountBrowser(list *claudeAccountList, accountID, label string) (string, error) {
 	if accountID == "" {
 		label = strings.TrimSpace(label)
 		if !validClaudeLabel(label) {
-			return "", errors.New("请填写账号浏览器名称，最多 64 个字符，不能含控制字符")
+			return "", errors.New("请填写浏览器名称，最多 64 个字符，不能含控制字符")
 		}
 		accountID = randomToken()[:24]
 		if list.find(accountID) != nil || list.PendingLogin == accountID {
-			return "", errors.New("账号浏览器标识冲突，请重试")
+			return "", errors.New("浏览器标识冲突，请重试")
 		}
-		list.Accounts = append(list.Accounts, claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label})
+		list.addAccount(claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label})
 	}
 	a := list.find(accountID)
 	if a == nil {
 		return "", errors.New("未找到 Claude 账号，请刷新面板")
 	}
-	if a.BrowserProfile {
-		a.BrowserRemoved = false
-		return a.BrowserInstanceID, nil
-	}
-	if s.claudeLoginActive(a.ID) {
-		return "", errors.New("请先结束该账号的登录，再启用账号浏览器")
-	}
-	id := a.DesktopInstanceID
-	if !validClaudeID(id) {
-		id = a.ID
-		if list.displayOwner(id) != nil || list.DesktopRedirects[id] != "" || id == list.PendingDesktop {
-			id = randomToken()[:24]
+	if !a.BrowserProfile {
+		if s.claudeLoginActive(a.ID) {
+			return "", errors.New("请先结束该账号的登录，再启用浏览器")
 		}
+		id := a.DesktopInstanceID
+		if !validClaudeID(id) {
+			id = a.ID
+			if list.displayOwner(id) != nil || list.DesktopRedirects[id] != "" || id == list.PendingDesktop {
+				id = randomToken()[:24]
+			}
+		}
+		a.bindBrowser(id)
 	}
-	a.BrowserProfile = true
-	a.BrowserInstanceID = id
+	a.BrowserRemoved = false
 	// A direct terminal login gets a browser first. Reserve Desktop once
 	// the CLI confirms the identity, so abandoned links don't add Desktops.
-	if label != "" || a.Email != "" {
+	if label != "" {
 		if _, err := list.createDesktop(a.ID); err != nil {
 			return "", err
 		}
 	}
-	return id, nil
+	return a.BrowserInstanceID, nil
 }
 
 // First login reserves a distinct account before the CLI opens its URL.
@@ -114,15 +211,12 @@ func (s *Server) prepareAccountBrowser(id, guest string) (claudeAccount, error) 
 		if !validClaudeID(guest) || list.find(guest) != nil || (id != "" && (id != list.PendingLogin || id != guest)) {
 			return empty, errors.New("账号记录已变化，请重新选择账号")
 		}
-		a = &claudeAccount{ID: guest, Source: "managed", Status: "signed_out", Label: pendingBrowserLabel}
+		a = list.addAccount(claudeAccount{ID: guest, Source: "managed", Status: "signed_out", Label: pendingBrowserLabel})
 		if id != "" {
 			a.ProxyNodeID = list.PendingProxyNode
 			list.PendingLogin, list.PendingProxyNode = "", ""
 		}
-		list.Accounts = append(list.Accounts, *a)
-		a = &list.Accounts[len(list.Accounts)-1]
-	}
-	if a.hasBrowser() {
+	} else if a.hasBrowser() {
 		return *a, nil
 	}
 	if _, err = s.configureAccountBrowser(&list, a.ID, ""); err != nil {
@@ -143,6 +237,9 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 	if err := s.changeAccountDesktop(ctx, a.BrowserInstanceID, a, "browser"); err != nil {
 		return err
 	}
+	if s.browserDelivery != nil {
+		return s.browserDelivery(ctx, a, address)
+	}
 	return s.sendAccountBrowser(ctx, a, address)
 }
 
@@ -150,15 +247,17 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 // official authorization links. The guest opens it in the account display.
 func (s *Server) sendAccountBrowser(parent context.Context, a claudeAccount, address string) error {
 	if !a.BrowserProfile || !validClaudeID(a.BrowserInstanceID) {
-		return errors.New("账号浏览器配置无效")
+		return errors.New("浏览器配置无效")
 	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	// An already running Desktop can still need a cold Firefox start.
+	// Allow the opener's 20s controller deadline plus the SSH round trip.
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
 	command := "exec " + accountBrowserOpener + " --account-id " + a.BrowserInstanceID + " --stdin"
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = strings.NewReader(address)
 	if err := cmd.Run(); err != nil {
-		return errors.New("账号浏览器未能打开页面，请确认配置已打开。")
+		return errors.New("浏览器未能打开页面，请确认配置已打开。")
 	}
 	return nil
 }
@@ -185,12 +284,12 @@ func (s *Server) removeAccountBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := list.displayOwner(id)
-	if a == nil || a.BrowserInstanceID != id || a.BrowserRemoved {
+	if a == nil || a.ID == "" || a.BrowserInstanceID != id || a.BrowserRemoved {
 		http.NotFound(w, r)
 		return
 	}
 	if s.claudeLoginActive(a.ID) {
-		http.Error(w, "请先关闭账号浏览器和 Desktop。", http.StatusConflict)
+		http.Error(w, "请先关闭浏览器和 Desktop。", http.StatusConflict)
 		return
 	}
 	if s.vmRunning() {
@@ -203,7 +302,7 @@ func (s *Server) removeAccountBrowser(w http.ResponseWriter, r *http.Request) {
 		}
 		if state := observed[id]; state.Running {
 			if !state.BrowserOnly {
-				http.Error(w, "请先关闭账号浏览器和 Desktop。", http.StatusConflict)
+				http.Error(w, "请先关闭浏览器和 Desktop。", http.StatusConflict)
 				return
 			}
 			if err := s.changeAccountDesktop(ctx, id, *a, "stop"); err != nil {

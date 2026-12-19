@@ -54,6 +54,7 @@ export function WorkspaceTabs({
   busy,
   ready,
   onSelect,
+  selectOnPress = false,
   onClose,
   onRename,
   onPin,
@@ -163,6 +164,12 @@ export function WorkspaceTabs({
       items, group, order: items.map(item => item.id), moved: false,
     };
     (button || event.currentTarget).setPointerCapture(event.pointerId);
+    // Start the remote switch while the mouse is down. Keep touch scrolling,
+    // keyboard activation and context menus on their usual paths.
+    if (selectOnPress && button?.matches('[role="tab"]') && event.pointerType === "mouse" && !event.ctrlKey) {
+      suppressClick.current = true;
+      onSelect(tab.id);
+    }
   };
   const moveDrag = (event) => {
     const current = pointer.current;

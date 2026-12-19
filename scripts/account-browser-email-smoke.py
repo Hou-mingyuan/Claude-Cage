@@ -90,7 +90,6 @@ def receive(expected):
 def browser(home, mode, first):
     runtime = home / "run"
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (runtime / "browser-language").write_text("en-US")
     env = {k: os.environ[k] for k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "PATH",
                                      "XDG_CURRENT_DESKTOP", "TZ") if k in os.environ}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")

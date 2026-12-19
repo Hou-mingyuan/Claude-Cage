@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -91,41 +90,18 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					}
 				}
 			}
-			s.mu.Lock()
-			token := s.credentials.Token
-			s.mu.Unlock()
-			data := map[string]string{"url": "https://claude.ai"}
 			if !s.op.TryLock() {
 				return errTerminalBusy
 			}
 			defer s.op.Unlock()
-			if selection.ID != "" {
-				a, err := s.accountForRoute(selection.ID)
-				if err == nil && a.Source == "managed" && s.accountDesktopsSupported() && !a.hasBrowser() {
-					a, err = s.prepareAccountBrowser(a.ID, a.guestID())
-				}
-				if err != nil {
-					return err
-				}
-				if a.BrowserProfile {
-					if err = s.openAccountBrowserPage(ctx, a, "https://claude.ai"); err != nil {
-						return err
-					}
-					s.requestCLIBrowser(hostCLIFocus{Desktop: a.BrowserInstanceID})
-					return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
-				}
-				data["account"] = a.ID
-			}
-			body, _ := json.Marshal(data)
-			reply, err := s.guestAPI(ctx, token, "POST", "/new", body)
+			a, err := s.browserForLink(selection.ID)
 			if err != nil {
 				return err
 			}
-			var tab struct{ ID string }
-			if json.Unmarshal(reply, &tab) != nil || tab.ID == "" {
-				return errors.New("Cage 浏览器未能打开 Claude 页面")
+			if err = s.openAccountBrowserPage(ctx, a, accountBrowserClaudePage); err != nil {
+				return err
 			}
-			s.requestCLIBrowser(hostCLIFocus{Tab: tab.ID})
+			s.requestCLIBrowser(hostCLIFocus{Desktop: a.BrowserInstanceID})
 			return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 		}
 	}

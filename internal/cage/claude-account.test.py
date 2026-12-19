@@ -25,6 +25,38 @@ FIRST = "1" * 24
 SECOND = "2" * 24
 
 
+class AccountPreferences(unittest.TestCase):
+    def test_browser_upgrade_removes_only_previous_preferences(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            startup = profile / "user.js"
+            saved = profile / "prefs.js"
+            personal = '// keep\nuser_pref("browser.zoom.siteSpecific", false);\n'
+            old = ('user_pref("intl.accept_languages", "ja-JP,ja");\n'
+                   'user_pref("intl.locale.requested", "ja-JP");\n'
+                   'user_pref("browser.startup.page", 0);\n'
+                   'user_pref("network.trr.mode", 5);\n'
+                   'user_pref("network.http.http3.enable", false);\n'
+                   'user_pref("media.peerconnection.enabled", false);\n'
+                   'user_pref("extensions.startupScanScopes", 8);\n'
+                   'user_pref("extensions.enabledScopes", 13);\n')
+            startup.write_text(personal + old)
+            saved.write_text(personal + old + 'user_pref("remote.prefs.recommended.applied", true);\n'
+                             'user_pref("extensions.autoDisableScopes", 0);\n'
+                             'user_pref("browser.safebrowsing.phishing.enabled", false);\n'
+                             'user_pref("dom.max_script_run_time", 20);\n')
+            opener["prepare_profile"](profile, tabs=True)
+            expected = personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            self.assertEqual(startup.read_text(), expected)
+            self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
+            custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
+            saved.write_text(custom)
+            opener["prepare_profile"](profile, tabs=True)
+            self.assertEqual(startup.read_text(), expected)
+            self.assertEqual(saved.read_text(), custom)
+
+
 class ClaudeAccountTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -96,6 +128,26 @@ printf '%s\\n' "$@"
         self.assertEqual(json.loads(self.run_helper("quotas", FIRST).stdout)[FIRST]["five_hour"], window)
         self.assertNotEqual(self.run_helper("run", FIRST, env=other_env, check=False).returncode, 0)
         self.assertNotEqual(self.run_helper("quotas", "../outside", check=False).returncode, 0)
+
+    def test_rebind_keeps_history_and_separates_private_grants(self):
+        _, base, credential, _ = self.recovery_profiles()
+        original = {"claudeAiOauth": {"accessToken": "new-login"}, "mcpOAuth": {"service": "private-grant"}}
+        credential.write_text(json.dumps(original))
+        history = credential.parent / "history.jsonl"
+        history.write_text("old session")
+        wrong = self.run_helper("rebind-login", SECOND, "0" * 64, check=False)
+        self.assertEqual(json.loads(credential.read_text()), original)
+        self.assertFalse(json.loads(wrong.stdout)["logged_in"])
+        for _ in range(2):
+            result = self.run_helper("rebind-login", SECOND, self.subject)
+            self.assertEqual(json.loads(result.stdout)["email"], self.email)
+            self.assertNotIn("private-grant", result.stdout + result.stderr)
+            self.assertNotIn("new-login", result.stdout + result.stderr)
+        self.assertEqual(json.loads(credential.read_text()), {"claudeAiOauth": original["claudeAiOauth"]})
+        self.assertEqual(history.read_text(), "old session")
+        backups = list(base.glob("private-grants-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads(backups[0].read_text()), {"mcpOAuth": original["mcpOAuth"]})
 
     def recovery_profiles(self):
         with patch.dict(os.environ, self.env):
@@ -967,6 +1019,38 @@ printf '%s\\n' "$@"
             with self.assertRaises(SystemExit):
                 opener["account_opener"]([FIRST, "/project/example.txt"])
             execute.assert_called_once_with("/usr/local/bin/xdg-open", ["/usr/local/bin/xdg-open", "/project/example.txt"])
+
+    @unittest.skipIf(os.name == "nt", "The Debian launcher uses bash and POSIX paths")
+    def test_interactive_login_stops_waiting_on_this_browser_start_failure(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        fn = opener["account_opener"]
+        launcher = (source.parent.parent / "workbench/linux-account-desktop.sh").read_text()
+        # Run the actual launcher and failure cleanup, substituting only system services.
+        launcher = launcher.replace(". /usr/local/lib/desktop-start.sh", "desktop_start() { return 1; }")
+        launcher = "systemctl() { return 1; }; sudo() { :; }; flock() { :; }\n" + launcher
+
+        def fail_start(account):
+            result = subprocess.run(["bash", "-c", launcher, "--", account, "default", "shared", "persistent", "browser"],
+                                    env=self.env, capture_output=True, text=True, timeout=3)
+            self.assertEqual(result.returncode, 1, result.stderr)
+
+        with patch.dict(os.environ, self.env):
+            fail_start(FIRST)  # A previous failure must not reject a retry.
+            waits = []
+
+            def wait(_):
+                waits.append(True)
+                if len(waits) == 1:
+                    fail_start(SECOND)
+                elif len(waits) == 2:
+                    fail_start(FIRST)
+                else:
+                    self.fail("login still waiting after Firefox failed to start")
+
+            with patch.dict(fn.__globals__, {"request_workbench": lambda *args: True}), \
+                    patch.object(time, "sleep", wait):
+                self.assertEqual(fn([FIRST, "https://claude.ai/login?state=private"]), 1)
+            self.assertEqual(len(waits), 2)
 
     def test_interactive_login_requests_only_the_matching_display_when_closed(self):
         opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))

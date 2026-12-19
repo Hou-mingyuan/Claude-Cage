@@ -226,7 +226,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	capture := filepath.Join(dir, "capture.json")
 	fakeFirefox := "#!" + py + "\nimport json, os, pathlib, sys\n" +
 		"profile = pathlib.Path(sys.argv[sys.argv.index('--profile')+1])\n" +
-		"prefs = (profile / 'user.js').read_text()\n" +
+		"prefs = (profile / 'user.js').read_text() if (profile / 'user.js').exists() else ''\n" +
 		"cage_keys = sorted(k for k in os.environ if k.upper().startswith('CAGE_'))\n" +
 		"pathlib.Path(os.environ['TEST_CAPTURE']).write_text(json.dumps({'args': sys.argv[1:], 'prefs': prefs, 'cage_keys': cage_keys, 'tz': os.environ.get('TZ', '')}), encoding='utf-8')\n"
 	if err := os.WriteFile(filepath.Join(bin, "firefox-esr"), []byte(fakeFirefox), 0o755); err != nil {
@@ -266,20 +266,10 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		return got.Args, got.Prefs, got.CageKeys, got.TZ
 	}
 
-	// The default locale includes its base language.
-	languagePath := filepath.Join(runtimeDir, "browser-language")
-	if err := os.WriteFile(languagePath, []byte("en-US\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	fresh, initial, _, _ := runCase("https://claude.ai/login")
-	if !strings.Contains(initial, `"intl.accept_languages", "en-US,en"`) || strings.Contains(strings.Join(fresh, " "), "--lang=") {
+	if initial != "" || strings.Contains(strings.Join(fresh, " "), "--lang=") {
 		t.Fatalf("default Firefox locale was overridden: %v %v", fresh, initial)
 	}
-	if err := os.WriteFile(languagePath, []byte("ja-JP\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Keep the same persistent profile and network restrictions on both paths.
-	// The account browser is interactive and needs no Blink overrides.
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--profile "+filepath.Join(home, ".mozilla/firefox/default")) || strings.Contains(joined, "--private") || strings.Contains(joined, "--remote-debugging") {
@@ -291,7 +281,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	if tz != "Asia/Tokyo" {
 		t.Fatalf("TZ not preserved: %q", tz)
 	}
-	if !strings.Contains(prefs, `"intl.accept_languages", "ja-JP,ja"`) || !strings.Contains(prefs, `"network.trr.mode", 5`) {
+	if prefs != "" {
 		t.Fatalf("unexpected Firefox preferences: %s", prefs)
 	}
 	// Sign-in must not create any disposable profile.

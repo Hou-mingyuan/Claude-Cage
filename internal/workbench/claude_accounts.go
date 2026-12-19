@@ -24,9 +24,12 @@ var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
+	Rebind *claudeRebindHistory `json:"rebind,omitempty"`
+
 	BrowserInstanceID string `json:"browser_instance_id,omitempty"`
 	BrowserRemoved    bool   `json:"browser_removed,omitempty"`
 	BrowserLabel      string `json:"browser_label,omitempty"`
+	ArchivedCode      bool   `json:"archived_code,omitempty"`
 	BrowserProfile    bool   `json:"browser_profile,omitempty"`
 	DesktopRemoved    bool   `json:"desktop_removed,omitempty"`
 	DesktopInstanceID string `json:"desktop_instance_id,omitempty"`
@@ -82,6 +85,7 @@ type restoredDefaultDesktop struct {
 }
 
 type claudeAccountList struct {
+	UnboundBrowser        string                  `json:"unbound_browser,omitempty"`
 	RestoredDefault       *restoredDefaultDesktop `json:"restored_default,omitempty"`
 	DefaultDesktopRemoved bool                    `json:"default_desktop_removed,omitempty"`
 	PendingDesktop        string                  `json:"pending_desktop,omitempty"`
@@ -123,12 +127,14 @@ type claudeAccountManager struct {
 	defaultGate     chan struct{}
 	loginNotice     string
 	loginAccount    string
+	replacement     *claudeReplacement
 	recoveredDraft  string
 	recoveredOwner  string
 	defaultChecked  time.Time
 	defaultReading  claudeGuestSnapshot
 	defaultError    error
 	probe           func(context.Context, string) (claudeGuestSnapshot, error)
+	rebindLogin     func(context.Context, string, string) (claudeGuestSnapshot, error)
 	recoverLogin    func(context.Context, string, string, string) (claudeGuestSnapshot, error)
 	discardProfile  func(context.Context, string) error
 	mu              sync.Mutex
@@ -205,7 +211,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			a.BrowserProfile != (a.BrowserInstanceID != "") ||
 			a.BrowserProfile && (!validClaudeID(a.BrowserInstanceID) ||
 				validClaudeID(a.DesktopInstanceID) && a.DesktopInstanceID != a.BrowserInstanceID) {
-			return list, errors.New("账号浏览器配置无效，请从备份恢复")
+			return list, errors.New("浏览器配置无效，请从备份恢复")
 		}
 		// Older quota probes could mark a Desktop-only identity as changed.
 		// Keep any historical readings, but discard the unbound probe status.
@@ -232,6 +238,8 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 	if err := list.validateDesktopBindings(); err != nil {
 		return list, err
 	}
+	// Older registries could discover the first identity before opening its browser.
+	list.claimFirstBrowser()
 	// Assign legacy records in their saved order before a caller can reorder them.
 	err = list.prepareCLIAccounts()
 	return list, err
@@ -517,6 +525,7 @@ func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace s
 		if err == nil {
 			m.loginNotice = ""
 			m.loginAccount = requestedID
+			m.replacement = nil
 		}
 	}
 	m.mu.Unlock()

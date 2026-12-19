@@ -44,7 +44,6 @@ type terminalSession struct {
 	loginRequested        time.Time
 	loginPrefix           int
 	loginLinkMu           sync.Mutex
-	loginLinkCleanup      sync.Once
 	claudeAccountSource   string
 	worktree              string // Claude Code worktree name of the session it serves.
 	cmd                   *exec.Cmd

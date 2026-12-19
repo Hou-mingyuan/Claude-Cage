@@ -147,6 +147,33 @@ def subject(summary):
     return hashlib.sha256(f"{email}\n{organization}".encode()).hexdigest()
 
 
+def rebind_login(binary, base, expected):
+    """Keep the new Claude login and local history, not unrelated service grants."""
+    config = config_directory(base)
+    path = config / ".credentials.json"
+    if base.name == DEFAULT or not re.fullmatch("[0-9a-f]{64}", expected) or any(linked(p) for p in (base, config, path)):
+        raise ValueError("invalid profile")
+    env = cli_environment(base)
+    original, data = json_snapshot(path)
+    current = identity(binary, env, Path.home())
+    if subject(current) != expected:
+        return {"logged_in": False}
+    # A platform-managed login has no file-backed service grants to separate.
+    if original is None:
+        return current
+    if not data or not isinstance(data.get("claudeAiOauth"), dict):
+        raise ValueError("unknown credential format")
+    oauth = data.pop("claudeAiOauth")
+    if not data:
+        return current
+    # The private backup is outside the active config. Never duplicate the new
+    # subscription token there or send any credential to the controller.
+    if not replace_json(path, {"claudeAiOauth": oauth}, original, base / "private-grants",
+                        backup_data=json_bytes(data)):
+        raise ValueError("login changed")
+    return identity(binary, env, Path.home())
+
+
 def recover_login(binary, target, source_id, expected, *, archive=False):
     """Recover a missing file-backed login without moving an account's history."""
     if target.name == DEFAULT or (source_id == DEFAULT and not archive) or source_id == target.name:
@@ -741,7 +768,7 @@ def bytes_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def replace_json(path, data, original, backup):
+def replace_json(path, data, original, backup, *, backup_data=None):
     """Atomically publish JSON unless another writer changed the file since it was read."""
     try:
         current = path.read_bytes()
@@ -750,7 +777,8 @@ def replace_json(path, data, original, backup):
     if current != original:
         return False
     backup_prefix = backup
-    created_backup = write_backup_bytes(backup_prefix, original) if original is not None else None
+    saved = original if backup_data is None else backup_data
+    created_backup = write_backup_bytes(backup_prefix, saved) if saved is not None else None
     path.parent.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
         stream.write(json_bytes(data))
@@ -2735,6 +2763,11 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         if _runtime["claude_installing"]():
             raise ClaudeCLIInstalling("Claude is being installed")
         raise ClaudeCLINotInstalled("Claude is not installed")
+    if mode == "rebind-login":
+        if len(rest) != 1:
+            raise ValueError("expected identity required")
+        print(json.dumps(rebind_login(binary, base, rest[0])))
+        return 0
     if mode == "archive-login":
         # Only authentication follows a user who signs into a different account.
         if len(rest) != 2 or base.name == DEFAULT or base.name == rest[0]:
