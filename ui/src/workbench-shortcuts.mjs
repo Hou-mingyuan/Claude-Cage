@@ -1,5 +1,9 @@
 import { isMac as defaultIsMac, primaryModifier, shortcutKey } from "./platform.mjs";
 
+export function isHistoryShortcut(event, isMac = defaultIsMac) {
+  return primaryModifier(event, !isMac) && !event.shiftKey && shortcutKey(event) === (isMac ? "y" : "h");
+}
+
 // Decide which global workbench shortcut (if any) owns a keydown event.
 // On macOS, Cmd never collides with Linux terminal or guest Ctrl chords.
 // On Windows/Linux, primaryModifier is Ctrl, so terminal and remote desktop
@@ -75,7 +79,7 @@ export function resolveWorkbenchShortcut(
   }
   if (key === "t" && !event.shiftKey) return { type: "new-page" };
   if (key === "d" && !event.shiftKey) return { type: "add-favorite" };
-  if ((isMac && key === "y" && !event.shiftKey) || (!isMac && key === "h" && !event.shiftKey)) {
+  if (isHistoryShortcut(event, isMac)) {
     return { type: "show-history" };
   }
   if (key === "enter" && event.shiftKey) return { type: "new-terminal" };

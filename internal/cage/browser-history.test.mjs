@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { BrowserHistory, PhoneHistoryStore, isHistoryURL, navigationEntry, normalizeHistoryInput } from "./browser-history.mjs";
+import { accountHistory, BrowserHistory, PhoneHistoryStore, isHistoryURL, navigationEntry, normalizeHistoryInput } from "./browser-history.mjs";
 import { webAddress } from "./browser-phone-network.mjs";
 
 test("back stops on the first site but leaves page history and explicit blank pages intact", () => {
@@ -38,6 +38,15 @@ test("normalizeHistoryInput validates mode, query, limit, url and range", () => 
   assert.throws(() => normalizeHistoryInput({ mode: "list", limit: 999 }));
   assert.throws(() => normalizeHistoryInput({ mode: "delete", url: "javascript:alert(1)" }));
   assert.throws(() => normalizeHistoryInput({ mode: "clear", range: "year" }));
+});
+
+test("account history excludes sign-in and callback pages, even when the page title contains the URL", async () => {
+  const urls = ["https://claude.ai/magic-link?ticket=private", "https://claude.ai/api/challenge_redirect?state=private",
+    "http://localhost:6543/done?state=private", "https://example.org/done#access_token=private",
+    "https://example.org/article?q=book"];
+  const result = await accountHistory({ mode: "list" }, async () => ({ items: urls.map(url => ({ url, title: url })) }));
+  assert.deepEqual(result.items.map(item => item.url), [urls.at(-1)]);
+  await assert.rejects(accountHistory({ mode: "clear" }, () => assert.fail("missing range must not clear history")), /清除范围/);
 });
 
 test("BrowserHistory repairs missing controller session and filters returned URLs", async () => {

@@ -277,6 +277,7 @@ func (s *Server) monitor(ctx context.Context) {
 
 func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	timing := s.startMonitorTiming()
+	healthy := false
 	if s.op.TryLock() {
 		*skipped = 0
 		if !s.busy() {
@@ -289,6 +290,7 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 				_ = s.attach()
 			} else {
 				s.monitorHealthTick(token, healthFailures)
+				healthy = *healthFailures == 0
 			}
 			timing.stage("environment_health")
 		} else {
@@ -301,6 +303,9 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	}
 	timing.stages = append(timing.stages, fmt.Sprintf("consecutive_lock_skips=%d", *skipped))
 	s.recordMonitorTiming("environment", timing)
+	if healthy {
+		s.trimIdleBrowser(s.lifetimeContext())
+	}
 }
 
 func (s *Server) runCage(args ...string) error {
@@ -427,6 +432,45 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 	return s.startEnvironmentDisk(syncTimezone, false)
 }
 
+// Startup and component updates can both follow a controller handoff. The
+// guest survives that handoff, but the old controller stops its proxy.
+func (s *Server) prepareEnvironmentProxy(reconnectContainer bool) (cage.Config, error) {
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return cfg, err
+	}
+	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil {
+		_ = s.closeProxyGate(err.Error())
+		return cfg, err
+	}
+	name, err := s.proxyEgressInterface(s.operationContext())
+	if err != nil {
+		_ = s.closeProxyGate(err.Error())
+		return cfg, err
+	}
+	// Restore the isolated container worker and its closed gate first.
+	if reconnectContainer {
+		if err := cfg.CheckRunning(filepath.Join(s.profile, "state")); err != nil {
+			return cfg, err
+		}
+		s.setMessage("正在启动并检查环境…")
+		if err := s.runCage("container-runtime", "start"); err != nil {
+			return cfg, err
+		}
+	}
+	configPath := filepath.Join(managedproxy.Dir(s.profile), "config.yaml")
+	if managedproxy.BindingMatches(configPath, name) && !proxyDNSOutdated(p, cfg) && proxyCoreRunning(s.operationContext(), s.profile, p) {
+		return cfg, nil
+	}
+	// Each restart changes the revision. Sync it behind the closed gate;
+	// only a full check after guest services attach may authorize traffic.
+	if err := s.applyProxy(p, cfg, proxyApplyOptions{checkAfterAttach: true}); err != nil {
+		return cfg, err
+	}
+	return loadConfig(s.configPath)
+}
+
 func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	s.desktopViews.reset()
 	s.browserViews.reset()
@@ -487,56 +531,9 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return err
 		}
 	}
-	cfg, err := loadConfig(s.configPath)
+	cfg, err := s.prepareEnvironmentProxy(reconnectContainer)
 	if err != nil {
 		return err
-	}
-	if err = cfg.RequireManagedProxy(s.profile); err != nil {
-		_ = s.closeProxyGate(err.Error())
-		return err
-	}
-	{
-		p, e := managedproxy.Load(s.profile)
-		if e != nil {
-			return e
-		}
-		if p.Selected == "" || p.Endpoint() != cfg.ProxyURL || p.Revision != cfg.ProxyRevision {
-			return errors.New("内置代理配置未应用，请重新选择节点")
-		}
-		name, e := s.proxyEgressInterface(s.operationContext())
-		if e != nil {
-			_ = s.closeProxyGate(e.Error())
-			return e
-		}
-		// Proxy recovery and location checks both need a live gate. Restore
-		// only the isolated worker first, with a fresh closed gate. Continue
-		// through normal startup below so guest services and checks still run.
-		if reconnectContainer {
-			if err := cfg.CheckRunning(filepath.Join(s.profile, "state")); err != nil {
-				return err
-			}
-			s.setMessage("正在启动并检查环境…")
-			if err := s.runCage("container-runtime", "start"); err != nil {
-				return err
-			}
-		}
-		configPath := filepath.Join(managedproxy.Dir(s.profile), "config.yaml")
-		// DNS settings saved since the core started reach it here: the save
-		// already restarts the environment, so reloading the core now adds no
-		// further outage and its resolvers match guest DNS and the check.
-		if !managedproxy.BindingMatches(configPath, name) || proxyDNSOutdated(p, cfg) || !managedproxy.Running(s.operationContext(), s.profile, p) {
-			// Every core start changes the report generation, including recovery.
-			// The proxy can be restarted while the guest still needs service
-			// installation or manifest repair, including on a second retry.
-			// Each successful start path below checks the network after attach.
-			if e = s.applyProxy(p, cfg, proxyApplyOptions{checkAfterAttach: true}); e != nil {
-				return e
-			}
-			cfg, e = loadConfig(s.configPath)
-			if e != nil {
-				return e
-			}
-		}
 	}
 
 	if !rebuild {
@@ -839,12 +836,12 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	oldEgress := oldPrefs.EgressInterface
 	newEgress := v.Preferences.EgressInterface
 	if newEgress != "" && newEgress != oldEgress {
-		canonical, egressErr := managedproxy.ChooseEgressInterface(s.operationContext(), newEgress, physicalProxyInterface)
+		nic, egressErr := managedproxy.ManualEgressNIC(s.operationContext(), newEgress)
 		if egressErr != nil {
 			return egressErr
 		}
-		newEgress = canonical
-		v.Preferences.EgressInterface = canonical
+		newEgress = nic.Selection
+		v.Preferences.EgressInterface = nic.Selection
 	}
 	egressChanged := oldEgress != newEgress
 	var pendingStaticDraftErr error

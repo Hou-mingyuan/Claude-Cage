@@ -83,7 +83,7 @@ exec "$@"
 	}
 	const busPath = "/usr/bin/dbus-run-session"
 	launcher := strings.ReplaceAll(linuxAccountDesktop, busPath, "./bus")
-	program, _, ok := strings.Cut(extractAccountDesktopSession(t), "if [[ $code == default ]]")
+	program, _, ok := strings.Cut(extractAccountDesktopSession(t), "prepare_display() {")
 	program = strings.ReplaceAll(program, busPath, "./bus")
 	if !ok {
 		t.Fatal("missing session program")
@@ -99,12 +99,50 @@ desktop_start() {
   while [[ $# -gt 0 && "$1" != ./bus && "$1" != /bin/bash ]]; do shift; done
   [[ $# -gt 0 ]]
   NOTIFY_SOCKET=/notify "$@"
-}
-` + launcher[strings.LastIndex(launcher, prelude)+len(prelude):]
+}` + launcher[strings.LastIndex(launcher, prelude)+len(prelude):]
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("browser readiness: %s (%v)", out, err)
+	}
+}
+
+func TestAccountBrowserInheritsDisplayInputBeforeOpening(t *testing.T) {
+	dir := t.TempDir()
+	bridge := filepath.Join(dir, "input-session")
+	if err := os.WriteFile(bridge, []byte(`#!/bin/bash
+set -eu
+[[ $DISPLAY == :93 && -z ${IBUS_ADDRESS:-} ]] || exit 1
+export IBUS_ADDRESS="unix:path=$HOME/.cache/input-method/bus"
+exec "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Replace only display setup and the opener. Run the session's actual
+	// handoff so a bridge attached exclusively to Desktop fails this test.
+	program := extractAccountDesktopSession(t)
+	program = strings.ReplaceAll(program, "/usr/local/libexec/input-session", bridge)
+	program = strings.Replace(program, "  prepare_display\n", `  export HOME="$base/home" DISPLAY=:93 XDG_RUNTIME_DIR="$base"
+  unset IBUS_ADDRESS
+`, 1)
+	program, _, ok := strings.Cut(program, "  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs")
+	if !ok {
+		t.Fatal("missing account browser opener")
+	}
+	program += `  [[ $IBUS_ADDRESS == "unix:path=$base/home/.cache/input-method/bus" && $notify == /notify ]]
+  exit
+fi
+exit 1
+`
+	path := filepath.Join(dir, "session")
+	if err := os.WriteFile(path, []byte(program), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"browser", "start"} {
+		cmd := exec.Command("bash", path, "--session", "/notify", dir, "default", "persistent", action)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s input: %s (%v)", action, out, err)
+		}
 	}
 }
 

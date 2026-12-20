@@ -394,8 +394,12 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 	}
 	if action == "stop" {
-		if err = s.closeProxyGate("内置代理已停止，外网保持关闭"); err != nil {
-			return err
+		// A requested stop must survive the same updates that repair a
+		// proxy lost during a controller handoff.
+		if s.vmRunning() {
+			if err = s.pauseNetworkNow("内置代理已停止，外网保持关闭"); err != nil {
+				return err
+			}
 		}
 		return managedproxy.Stop(s.profile)
 	}
