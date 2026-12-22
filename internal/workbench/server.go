@@ -56,7 +56,6 @@ type Server struct {
 	clientOnly              bool
 	desktopEntry            bool
 	appUpdateConfigPath     string
-	windowOwners            map[int]bool
 	remote                  *desktopclient.Gateway
 	account                 *localAccount
 	identity                ControllerIdentity
@@ -200,6 +199,7 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		if err = importDesktopConnections(filepath.Dir(fullConfigPath), profile); err != nil {
 			return err
 		}
+		s.clientState.TrackInitialWindow()
 		s.remote = desktopclient.NewDesktopGateway(profile, NewDesktopLocalController(fullConfigPath, exe))
 	} else {
 		s.remote = desktopclient.NewGateway(profile)
@@ -282,7 +282,7 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 	var watch func(<-chan struct{})
 	if !workload {
 		defer os.Remove(filepath.Join(profile, "control.json"))
-		watch = s.watchDesktopOwners
+		watch = s.endpoint().WatchDesktopOwners
 	}
 	return l.Serve(func(shutdown func()) http.Handler {
 		s.shutdown = shutdown
@@ -305,9 +305,6 @@ func (s *Server) handler() http.Handler {
 		mux.HandleFunc("POST /api/handoff", s.handoff)
 		mux.HandleFunc("POST /api/desktop-local/trusted-login", s.localTrustedLogin)
 		mux.HandleFunc("POST /api/desktop-local/{action}", s.desktopLocalControl)
-	}
-	if s.desktopEntry {
-		mux.HandleFunc("POST /api/desktop-owner", s.registerDesktopOwner)
 	}
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/host-cli", s.hostCLI)
@@ -804,6 +801,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	s.launchRequest(w, r, kind, func() error {
 		s.mu.Lock()
 		v.Preferences.BrowserHomeURL = s.preferences.BrowserHomeURL
+		v.Preferences.BrowserEngine = s.preferences.BrowserEngine
 		s.mu.Unlock()
 		return s.applyWithOptions(v, true, saveStaticDraft)
 	})

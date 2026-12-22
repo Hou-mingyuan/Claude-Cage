@@ -5,6 +5,7 @@ package workbench
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,39 @@ func TestAccountDesktopScriptsParse(t *testing.T) {
 	}
 }
 
+func TestAccountWindowSwitchRequiresLiveSharedDisplay(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	dir := t.TempDir()
+	t.Chdir(dir) // Keep the Unix socket path short on macOS.
+	socket, err := net.Listen("unix", "account-browser.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	run := func(browser bool, prelude string) (string, error) {
+		script := strings.NewReplacer("/run/desktop-"+id, ".", "/usr/bin/python3", "./open").Replace(accountWindowScript(id, browser))
+		cmd := exec.Command("bash", "-c", "systemctl() { return 0; }\n"+prelude+"\n"+script)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "open"), []byte("#!/bin/sh\nprintf '%s' \"$4 $5\"\nexit \"${failure:-0}\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for browser, flag := range map[bool]string{true: "--stdin", false: "--show-desktop"} {
+		if out, err := run(browser, ""); err != nil || out != id+" "+flag {
+			t.Fatalf("wrong window for %s: %q %v", flag, out, err)
+		}
+	}
+	if _, err := run(false, "export failure=1"); err == nil {
+		t.Fatal("failed activation acknowledged")
+	}
+	for _, prelude := range []string{"systemctl() { return 3; }", "touch browser-only"} {
+		if out, err := run(false, prelude); err != nil || out != "cold" {
+			t.Fatalf("Desktop launch skipped: %q %v", out, err)
+		}
+	}
+}
+
 func TestAccountBrowserReadinessBelongsToSession(t *testing.T) {
 	dir := t.TempDir()
 	// A real session bus can notify systemd as soon as D-Bus starts.
@@ -125,7 +159,7 @@ exec "$@"
 	program = strings.Replace(program, "  prepare_display\n", `  export HOME="$base/home" DISPLAY=:93 XDG_RUNTIME_DIR="$base"
   unset IBUS_ADDRESS
 `, 1)
-	program, _, ok := strings.Cut(program, "  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs")
+	program, _, ok := strings.Cut(program, "  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve")
 	if !ok {
 		t.Fatal("missing account browser opener")
 	}
