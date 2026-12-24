@@ -96,9 +96,10 @@ func (g *Gateway) Context() ClientContext {
 }
 
 type clientConnectRequest struct {
-	HostID     string `json:"host_id"`
-	Deploy     bool   `json:"deploy,omitempty"`
-	Passphrase string `json:"passphrase"`
+	MacConfirmation string `json:"mac_confirmation,omitempty"`
+	HostID          string `json:"host_id"`
+	Deploy          bool   `json:"deploy,omitempty"`
+	Passphrase      string `json:"passphrase"`
 }
 
 type clientDisconnectRequest struct {
@@ -193,7 +194,7 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		secret := []byte(input.Passphrase)
 		input.Passphrase = ""
-		state, err := g.Manager.Connect(input.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: input.Deploy})
+		state, err := g.Manager.Connect(input.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: input.Deploy, MacConfirmation: input.MacConfirmation})
 		clear(secret)
 		if err != nil {
 			clear(secret)
@@ -296,6 +297,10 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if remote && r.Method == http.MethodPost && (r.URL.Path == "/api/host-tools" || r.URL.Path == "/api/host-tools/sync" || r.URL.Path == "/api/host-tools/drafts/install" || r.URL.Path == "/api/host-tools/drafts/discard") && !s.HasTrustedView(r) {
 		http.Error(w, "请在本机 Cage 窗口管理远程插件", http.StatusForbidden)
+		return true
+	}
+	if r.URL.Path == "/api/app-clones" && (remote || !s.approvalFromWindow(r)) {
+		http.Error(w, "请在本机 Cage 窗口管理应用分身", http.StatusForbidden)
 		return true
 	}
 	if r.URL.Path == "/api/agent-awake" && (remote || r.Method == http.MethodPost && !s.HasTrustedView(r)) {

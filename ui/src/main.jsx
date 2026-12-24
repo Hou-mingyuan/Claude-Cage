@@ -51,6 +51,7 @@ import { HostApprovalOverlay } from "./host-approval-modal";
 import { PluginView, FloatingPluginView } from "./plugin-view";
 import { pluginNavigation } from "./plugin-desktop-app-state.mjs";
 import { PluginDesktopApp, desktopAppPath } from "./plugin-desktop-app";
+import { PaneTabs } from "./workspace-tabs";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useCLISessions, desktopSessionRequest, sessionsChanged } from "./cli-sessions";
 import { SessionAccount } from "./session-account";
@@ -1046,6 +1047,7 @@ function App() {
     setTailnetLogin(null);
     const result = await action("/browser/editor", { workspace: path });
     if (result) {
+      if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
       setManagementPage("");
       setDesktopOpen(false);
       setHome(false);
@@ -1140,17 +1142,18 @@ function App() {
   };
   // Ends the running terminals listed now, after an explicit confirmation.
   // Tabs, output, conversation history and archives remain.
-  const stopRunningTerminals = async anchor => {
-    const terminals = runningTerminalTargets(tabs);
+  const stopRunningTerminals = async (anchor, targetTab, name) => {
+    const selected = targetTab ? [targetTab] : tabs;
+    const terminals = runningTerminalTargets(selected);
     if (!terminals.length) return;
-    const { hostControlled } = terminalCounts(tabs);
+    const { hostControlled } = terminalCounts(selected);
     let result = null;
     const confirmed = await confirm({
-      title: tr("停止全部 {0} 个运行中的终端？", terminals.length),
+      title: targetTab ? tr("停止 {0}", name) : tr("停止全部 {0} 个运行中的终端？", terminals.length),
       body: hostControlled
         ? tr("运行中的命令和 Claude 会被中断，其中 {0} 个由本机终端控制。终端标签、输出和会话历史会保留，归档不变。", hostControlled)
         : tr("运行中的命令和 Claude 会被中断。终端标签、输出和会话历史会保留，归档不变。"),
-      confirm: "停止全部终端", pendingLabel: "正在停止…", danger: true, anchor,
+      confirm: targetTab ? "关闭终端" : "停止全部终端", pendingLabel: "正在停止…", danger: true, anchor,
       submit: async () => { result = await api("/terminals/stop-running", { terminals }); },
     });
     if (!confirmed || !result) return;
@@ -1463,6 +1466,7 @@ function App() {
     managementPage,
     desktopOpen,
     viewingAccountDesktop,
+    pluginDesktopOpen,
     showHome,
     safetyOpen,
     dialog,
@@ -1628,8 +1632,11 @@ function App() {
       });
       setTabs((previous) => mergeBrowserTabs(previous, b.tabs));
       const focusLogin = b.focus && b.tabs.some(tab => tab.id === b.active && tab.login);
-      if (focusLogin) {
-        if (accountLogin.current) tabsBeforeLogin.current = b.active;
+      // Desktop apps request focus for ordinary web pages too. A stale
+      // active tab already lost its focus flag in liveBrowserSnapshot.
+      const focusFromApp = b.focus && b.active && notificationViewRef.current.pluginDesktopOpen;
+      if (focusLogin || focusFromApp) {
+        if (focusLogin && accountLogin.current) tabsBeforeLogin.current = b.active;
         browserDismissed.current = false;
         setManagementPage("");
       }
@@ -1943,6 +1950,7 @@ function App() {
     tab.claude_account_id || tab.terminalKind === "claude-login" ? { ...tab,
       claudeLabel: terminalAccountName(tab), claudeAccountNumber: claudeNumbers.get(tab.claude_account_id) } : tab);
   const browserTabs = displayTabs.filter((tab) => tab.kind !== "terminal");
+  const editorTabs = browserTabs.filter(tab => tab.kind === "editor");
   const switchTabs =
     terminal && !showHome
       ? displayTabs.filter(
@@ -2113,13 +2121,20 @@ function App() {
   const enrollmentWindow = loginWindows.find(entry => entry.account_id === enrollmentAccountID);
   const returnTab = inLoginBrowser ? "terminal:" + terminalReturn.session :
     tabs.find(tab => tab.terminalKind === "claude-login" && !tab.closed && tab.browser_instance_id === activeDesktopID)?.id;
-  const workspaceHeader = tab => <header className="chrome">
+  const workspaceHeader = tab => <header className={tab.kind === "editor" ? "chrome editor-header" : "chrome"}>
     {sidebarButton(paneSide(tab.id))}
     {expandButton(tab)}
     <LoginReturn key={tab.id + ":" + tab.document} tab={tab} windows={loginWindows}
       tabs={browserTabs} select={select} focus={entry => accountDesktops.act(entry, "focus")} />
-    {tab.kind === "editor" && <button disabled={recoveringEditor} onClick={() => recoverEditor(tab)}>{tr("恢复编辑器")}</button>}
-    <button onClick={() => closeTab(tab)}>{tr("关闭")}</button>
+    {tab.kind === "editor" && <PaneTabs tabs={editorTabs} active={tab.id} label={tr("文件编辑器")}
+      title={item => metadata[item.id]?.title || tr(projectName(item.workspace, groups))} onSelect={select} />}
+    {tab.kind === "editor" && <button className="editor-action" title={tr("恢复编辑器")} aria-label={tr("恢复编辑器")}
+      disabled={recoveringEditor} onClick={() => recoverEditor(tab)}>
+      <RefreshCw size={15} aria-hidden="true"/><span>{tr("恢复编辑器")}</span>
+    </button>}
+    <button className="editor-action" title={tr("关闭")} aria-label={tr("关闭")} onClick={() => closeTab(tab)}>
+      <X size={16} aria-hidden="true"/><span>{tr("关闭")}</span>
+    </button>
   </header>;
   const dialogs = (
     <>
@@ -2814,7 +2829,7 @@ function App() {
             <button onClick={() => openSettings("region")}>
               <Clock3 size={12} />
               {settings.timezone}
-              {settings.auto_timezone ? " " + tr("· 自动") : ""}
+              {settings.auto_timezone && (" " + (status.location?.retained_timezone ? tr("· 时区分歧") : tr("· 自动")))}
             </button>
             <span className="status-divider" />
             <NetworkLatency

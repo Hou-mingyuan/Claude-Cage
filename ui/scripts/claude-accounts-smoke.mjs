@@ -356,7 +356,10 @@ try {
   const desktopOnly = profileCard("Desktop 账号");
   await desktopOnly.getByText("Code 待授权", { exact: true }).waitFor();
   assert.ok(await allocation.isEnabled());
-  assert.ok(await desktopOnly.getByRole("button", { name: "检查状态" }).isDisabled());
+  const quotaHint = "授权 Code 后可查看剩余额度";
+  assert.ok(await desktopOnly.getByText(quotaHint, { exact: true }).isVisible());
+  assert.equal(await desktopOnly.getByText("暂无读数", { exact: true }).count(), 0);
+  assert.equal(await desktopOnly.getByRole("button", { name: "检查状态" }).count(), 0);
   assert.ok(await desktopOnly.getByRole("button", { name: "授权 Code", exact: true }).isEnabled());
   assert.equal(await desktopOnly.getByText("请用原账号重新登录。").count(), 0);
   await back();
@@ -475,6 +478,7 @@ try {
   assert.equal(await usageStamp(detectedA).getAttribute("datetime"), new Date(now * 1000).toISOString(),
     "accounts without readings fall back to the latest query time");
   assert.equal(await detectedA.getByText("暂无读数", { exact: true }).count(), 2);
+  assert.equal(await detectedA.getByText(quotaHint, { exact: true }).count(), 0);
   assert.deepEqual(usageRequests.filter((r) => r.action === "refresh").at(-1), { action: "refresh", id: "default-" + identityA.identity, visible: false });
   await detectedA.getByRole("checkbox", {name:"参与自动分配"}).click();
   await detectedA.getByRole("checkbox", {checked:true}).waitFor();

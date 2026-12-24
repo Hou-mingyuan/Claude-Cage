@@ -79,13 +79,13 @@ class FileBrokerTests(unittest.TestCase):
         (runtime / "browser-only").touch()
         received = session / "received"
 
-        def respond(ok, sender=runtime):
-            reply = subprocess.run([sys.executable, str(handler), *args[1:-1], callback],
+        def respond(ok, sender=runtime, address=callback):
+            reply = subprocess.run([sys.executable, str(handler), *args[1:-1], address],
                                    env=dict(os.environ, XDG_RUNTIME_DIR=str(sender)), capture_output=True, timeout=10)
             self.assertNotIn(b"private-test-value", reply.stdout + reply.stderr)
             self.assertEqual(reply.returncode == 0, ok, reply.stderr)
             if ok:
-                self.assertEqual(received.read_text(), callback)
+                self.assertEqual(received.read_text(), address)
                 received.unlink()
             else:
                 self.assertFalse(received.exists())
@@ -109,6 +109,21 @@ class FileBrokerTests(unittest.TestCase):
 
         with patch.object(files, "DEFAULT_DESKTOP", session), patch.object(files, "URL_OPENER", str(opener)), \
                 patch.dict(os.environ, XDG_RUNTIME_DIR=str(session)):
+            # Email opened in an existing tab has no preceding Desktop URL.
+            email = "claude://claude.ai/magic-link?client=desktop_app#private-test-value:sample"
+            respond(False, address=email)
+            scope = session / "account-scope"
+            if "TEST_DESKTOP_SCOPE" in os.environ:
+                shutil.copyfile(os.environ["TEST_DESKTOP_SCOPE"], scope)
+            else:
+                scope.write_text(f"{'b'*24} shared {'b'*24} {'0'*64} {instance}\n")
+            other = root / ("desktop-" + "b" * 24)
+            other.mkdir()
+            (other / "browser-only").touch()
+            respond(False, other, email)
+            respond(False, address="claude://claude.ai/chat/test")
+            respond(False, address=email.replace("claude.ai", "claude.ai.example.org"))
+            respond(True, address=email)
             respond(False)
             login()
             respond(False, root / ("desktop-" + "c" * 24))

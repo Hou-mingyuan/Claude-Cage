@@ -257,12 +257,27 @@ def deliver_callback(socket_path, value):
         raise ValueError('Invalid desktop callback')
     source = DEFAULT_DESKTOP.parent / browser
     marker = source / 'login-desktop'
-    if not (source / 'browser-only').is_file() or not marker.is_file():
-        raise ValueError('No pending desktop login')
-    pid = marker.read_text()
-    marker.unlink()
-    if not pid.isdecimal() or pid != (DEFAULT_DESKTOP / 'app-pid').read_text().strip():
+    if not (source / 'browser-only').is_file():
+        raise ValueError('Invalid login browser')
+    scope = DEFAULT_DESKTOP / 'account-scope'
+    fields = scope.read_text().split() if scope.is_file() else []
+    bound = len(fields) == 5 and browser == 'desktop-' + fields[4]
+    if len(fields) >= 5 and not bound:
+        raise ValueError('Desktop browser changed')
+    pid = (DEFAULT_DESKTOP / 'app-pid').read_text().strip()
+    if not pid.isdecimal():
         raise ValueError('Desktop session changed')
+    if marker.is_file():
+        pending = marker.read_text()
+        marker.unlink()
+        if pending != pid:
+            raise ValueError('Desktop session changed')
+    else:
+        # Desktop can send email without opening a browser. Only its own
+        # browser may return a magic link without a pending outbound request.
+        url = urlsplit(address)
+        if not bound or url.netloc != 'claude.ai' or url.path not in ('/magic-link', '/magic-link/'):
+            raise ValueError('No pending desktop login')
     result = subprocess.run([URL_OPENER, '--stdin'], input=address.encode(),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     if result.returncode:

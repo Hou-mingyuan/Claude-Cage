@@ -1,4 +1,5 @@
 import { isMac, terminalModifier, shortcutKey } from "./platform.mjs";
+import { installTerminalIme } from "./terminal-ime.mjs";
 import { macTerminalEditingInput, terminalZoomAction } from "./workbench-shortcuts.mjs";
 import React, {
   useEffect,
@@ -25,6 +26,7 @@ import { installRemoteInput } from "./remote-input";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
+import { DisplaySizeWarning } from "./display-size-warning";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
@@ -276,10 +278,7 @@ export const RemoteView = forwardRef(function RemoteView(
     <div className={`remote-view ${visible ? "" : "concealed"}`}>
       <div className="remote-canvas" ref={box} />
       {sizeError && connection === "connected" && (
-        <div className="remote-size-warning connection-banner" role="alert">
-          {translate("画面尺寸未能同步，显示比例可能不准确。")}
-          <button onClick={() => displayResize.current?.retry()}>{translate("重试调整")}</button>
-        </div>
+        <DisplaySizeWarning className="remote-size-warning connection-banner" onRetry={() => displayResize.current?.retry()} />
       )}
       {connection !== "connected" && (
         // Once an attempt has failed, retries (automatic or from the button)
@@ -392,6 +391,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     terminal.loadAddon(fitter);
     terminal.loadAddon(new WebLinksAddon(activateLogin, { urlRegex: claudeLoginLink }));
     terminal.open(box.current);
+    const disposeIme = installTerminalIme(terminal);
     instance.current = terminal;
     let startupPending = Boolean(session.cli_session_id && !session.closed);
     let startupVisible = !startupPending;
@@ -720,6 +720,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       ws.close();
       socket.current = null;
       resizeTerminal.current = null;
+      disposeIme?.();
       terminal.dispose();
       instance.current = null;
     };

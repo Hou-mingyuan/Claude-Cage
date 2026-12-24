@@ -21,6 +21,37 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
+func TestStandaloneBrowserDesktopCallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Debian session uses Bash and Unix sockets")
+	}
+	s := testServer(t)
+	// A first browser can predate the account that claimed it.
+	owner, browser := strings.Repeat("b", 24), strings.Repeat("a", 24)
+	a := claudeAccount{ID: owner, DesktopInstanceID: "default", BrowserInstanceID: browser, BrowserProfile: true}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := s.defaultDesktopScope(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the real binding from the launcher in the socket and MIME test.
+	dir := t.TempDir()
+	script := "set -eu\nsudo() { \"$@\"; }\n" + strings.ReplaceAll(scope, "/run/systemd/system/desktop-session.service.d", "desktop-session")
+	write := exec.CommandContext(t.Context(), "bash", "-c", script)
+	write.Dir = dir
+	if out, err := write.CombinedOutput(); err != nil {
+		t.Fatalf("desktop scope: %v\n%s", err, out)
+	}
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "../cage/desktop-files.test.py",
+		"FileBrokerTests.test_standalone_browser_returns_login_to_the_original_desktop")
+	cmd.Env = append(os.Environ(), "TEST_DESKTOP_SCOPE="+filepath.Join(dir, "desktop-session", "account-scope"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("desktop callback: %v\n%s", err, out)
+	}
+}
+
 func TestDesktopCatalogUsesStableNumbersWithoutStartingGuest(t *testing.T) {
 	s := testServer(t)
 	accounts := []claudeAccount{{ID: strings.Repeat("a", 24), Label: "工作", Number: 9, DesktopDedicatedNetwork: true}, {ID: strings.Repeat("b", 24), Label: "个人", Number: 3}}

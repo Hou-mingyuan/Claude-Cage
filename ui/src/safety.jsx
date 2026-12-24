@@ -64,6 +64,21 @@ function InterruptionDetails({ interruption, status, tr }) {
   </>;
 }
 
+export function environmentCheck(status, tr, onConfirm) {
+  const canRecheck = Boolean(status?.ready && status.safety?.gate);
+  return {
+    label: canRecheck ? tr("重新检测") : status?.vm_running ? tr("重启并检查") : tr("启动并检查"),
+    run: async () => {
+      if (status.vm_running && !canRecheck && !(await onConfirm({
+        title: status.safety?.gate ? tr("重启并检查") : tr("重启环境并加载检测组件？"),
+        body: tr("当前终端会话将结束。请先保存文件，浏览器登录与项目文件会保留。"),
+        confirm: tr("重启并检查"),
+      }))) return;
+      return api(canRecheck ? "/safety/check" : "/start", {});
+    },
+  };
+}
+
 export function SafetyPanel({
   status,
   onClose,
@@ -88,21 +103,11 @@ export function SafetyPanel({
     report?.checks?.filter((c) => c.critical && c.state === "passed").length ||
     0;
   const total = report?.checks?.filter((c) => c.critical).length || 0;
-  const canRecheck = Boolean(status.ready && safety.gate);
+  const check = environmentCheck(status, tr, onConfirm);
   const run = async () => {
     setError("");
-    if (
-      status.vm_running &&
-      !canRecheck &&
-      !(await onConfirm({
-        title: safety.gate ? "重启并检查" : "重启环境并加载检测组件？",
-        body: "当前终端会话将结束。请先保存文件，浏览器登录与项目文件会保留。",
-        confirm: "重启并检查",
-      }))
-    )
-      return;
     try {
-      await api(canRecheck ? "/safety/check" : "/start", {});
+      await check.run();
     } catch (e) {
       setError(e.message);
     }
@@ -151,11 +156,7 @@ export function SafetyPanel({
               ? tr("检查进行中")
               : online
                 ? tr("暂停外网并重检")
-                : canRecheck
-                  ? tr("重新检测")
-                  : status.vm_running
-                    ? tr("重启并检查")
-                    : tr("启动并检查")}
+                : check.label}
           </button>
         </>
       }

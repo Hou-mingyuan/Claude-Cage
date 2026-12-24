@@ -21,6 +21,7 @@ tool (
 
 require (
 	al.essio.dev/pkg/shellescape v1.6.1
+	filippo.io/age v1.2.1
 	github.com/Lee-xeo/Claude-Cage/shared v0.0.0
 	github.com/containerd/continuity v0.5.0
 	github.com/coreos/go-semver v0.3.1

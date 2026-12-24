@@ -138,7 +138,7 @@ export GTK_USE_PORTAL=1
 # private, ephemeral runtime directory; no callback or cookie is inspected.
 history_args=()
 if [[ -s "$XDG_RUNTIME_DIR/account-scope" ]]; then
-  read -r _ _ code subject < "$XDG_RUNTIME_DIR/account-scope"
+  read -r _ _ code subject _ < "$XDG_RUNTIME_DIR/account-scope"
   if [[ $code =~ ^[a-f0-9]{24}$ ]]; then
     export CLAUDE_CONFIG_DIR="$HOME/.local/share/workbench/claude-accounts/$code/config"
     mkdir -p "$CLAUDE_CONFIG_DIR"

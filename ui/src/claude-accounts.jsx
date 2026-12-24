@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Globe2, Monitor, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
+import { Check, Globe2, Monitor, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2, Unlink } from "lucide-react";
 import { Modal, TerminalView } from "./views";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
@@ -189,10 +189,15 @@ function QuotaWindow({ label, snapshot, state }) {
   </div>;
 }
 
-function ProfileUsage({ quota, state }) {
+function ProfileUsage({ profile, state }) {
+  const tr = useTranslation();
+  const { quota, code_unlinked: needsCode } = profile;
   return <div className="claude-quota-grid">
-    <QuotaWindow label="5h" snapshot={quota?.five_hour} state={state} />
-    <QuotaWindow label="7d" snapshot={quota?.seven_day} state={state} />
+    {needsCode && <div className="claude-quota-hint">
+      <Unlink size={14} aria-hidden="true" />{tr("授权 Code 后可查看剩余额度")}
+    </div>}
+    {(!needsCode || quota?.five_hour) && <QuotaWindow label="5h" snapshot={quota?.five_hour} state={state} />}
+    {(!needsCode || quota?.seven_day) && <QuotaWindow label="7d" snapshot={quota?.seven_day} state={state} />}
   </div>;
 }
 
@@ -251,7 +256,7 @@ function DetectedProfile({ profile, usageEnvironment, busy, join, perform, chang
         </div>
       </div>
     </div>
-    <ProfileUsage quota={profile.quota} state={usage.state} />
+    <ProfileUsage profile={profile} state={usage.state} />
     <div className="claude-profile-actions">
       <button className="quiet-button" disabled={busy} onClick={join}><Plus size={14} />{tr("加入调度")}</button>
       <UsageRefreshControl profile={profile} usage={usage} disabled={busy || !!usageEnvironment} />
@@ -411,7 +416,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
       <span>{tr(profile.name ? "终端" : "账号命令名")}</span>
       {profile.name ? <code dir="ltr">cage {profile.name}</code> : <span>{tr("未设置")}</span>}
     </p>}
-    <ProfileUsage quota={profile.quota} state={usage.state} />
+    <ProfileUsage profile={profile} state={usage.state} />
     {hasRoutingConfig && !configOpen && (
       <div className="claude-config-chips">
         {profile.handoff_group && (
@@ -468,7 +473,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
         <SlidersHorizontal size={13} />{tr("设置")}
         {hasRoutingConfig && <i className="claude-config-dot" aria-hidden="true" />}
       </button>
-      <UsageRefreshControl profile={profile} usage={usage} disabled={busy || !!usageEnvironment || profile.code_unlinked} />
+      {!profile.code_unlinked && <UsageRefreshControl profile={profile} usage={usage} disabled={busy || !!usageEnvironment} />}
       {isDraft ? (
         !active && <button className="text-button" disabled={busy} onClick={() => perform(() => cancelDraft(profile))}>{tr("撤销添加")}</button>
       ) : (
