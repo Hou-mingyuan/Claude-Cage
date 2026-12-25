@@ -108,12 +108,14 @@ type Server struct {
 	mobileConnectMu                                  sync.Mutex
 	audioClients                                     int
 	audioInputClients                                int
+	baseShare                                        *projectShare
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
-	hostPagesMu                                      sync.Mutex // serialize page startup with plugin changes; lock after op (if needed), before mu
-	hostPages                                        *hostTools // local page services, owned by the workbench
-	hostTools                                        *hostTools // environment plugins and Claude connection
+	localBrowser                                     *localBrowser // protected by hostPagesMu
+	hostPagesMu                                      sync.Mutex    // serialize page startup with plugin changes; lock after op (if needed), before mu
+	hostPages                                        *hostTools    // local page services, owned by the workbench
+	hostTools                                        *hostTools    // environment plugins and Claude connection
 	hostToolsRemoved                                 bool
 	hostMarket                                       hostMarketCache
 	hostMarketStats                                  hostMarketStatsCache
@@ -336,6 +338,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/account/{action}", s.accountAction)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("GET /api/host/interfaces", s.hostInterfaces)
+	mux.HandleFunc("GET "+controlapi.SSHImportPath, s.receiveSSHMigration)
+	mux.HandleFunc("POST "+controlapi.SSHImportPath, s.receiveSSHMigration)
+	mux.HandleFunc("GET "+desktopclient.HostBrowserPath, s.hostBrowser)
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
 	mux.HandleFunc("POST /api/host-tools", s.setHostTools)
 	mux.HandleFunc("POST "+controlapi.HostViewCallPath, s.callHostTool)
@@ -395,6 +400,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/start", s.start)
 	mux.HandleFunc("POST /api/stop", s.stop)
 	mux.HandleFunc("POST /api/safety/check", s.safetyCheck)
+	mux.HandleFunc("POST /api/safety/repair-share", s.repairShare)
 	mux.HandleFunc("POST /api/safety/close", s.pauseNetwork)
 	mux.HandleFunc("GET /api/safety/report", s.safetyExport)
 	mux.HandleFunc("GET /api/tailscale", s.tailnet)

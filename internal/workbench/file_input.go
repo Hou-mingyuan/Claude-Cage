@@ -462,16 +462,16 @@ func projectReadCommand(path string, limit time.Duration) string {
 
 func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Target    string  `json:"target"`
-		ID        string  `json:"id"`
-		Desktop   string  `json:"desktop,omitempty"`
-		Kind      string  `json:"kind"`
-		X         float64 `json:"x"`
-		Y         float64 `json:"y"`
-		Surface   string  `json:"surface,omitempty"`
-		Workspace string  `json:"workspace"`
-		Window    uint32  `json:"window,omitempty"`
-		PID       int32   `json:"pid,omitempty"`
+		Target    string   `json:"target"`
+		ID        string   `json:"id"`
+		Desktop   string   `json:"desktop,omitempty"`
+		Kind      string   `json:"kind"`
+		X         *float64 `json:"x,omitempty"`
+		Y         *float64 `json:"y,omitempty"`
+		Surface   string   `json:"surface,omitempty"`
+		Workspace string   `json:"workspace"`
+		Window    uint32   `json:"window,omitempty"`
+		PID       int32    `json:"pid,omitempty"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -495,6 +495,12 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "start" && input.Kind != "drop" && input.Kind != "paste" {
 		http.Error(w, "文件传递方式无效", 400)
+		return
+	}
+	// Terminal drops insert paths into a shell and have no screen coordinates.
+	if action == "start" && input.Kind == "drop" && input.Target != "terminal" &&
+		(input.X == nil || input.Y == nil || *input.X < 0 || *input.X > 1 || *input.Y < 0 || *input.Y > 1) {
+		http.Error(w, "拖入位置无效", 400)
 		return
 	}
 	if (action == "directory" || action == "download-retry") && input.Target != "desktop" {
@@ -637,12 +643,13 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "文件名或上传目标无效", 400)
 		return
 	}
-	if !s.fileTargetReady(target, id) {
-		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
+	if target == "browser" {
+		// The host browser owns its chooser independently of guest readiness.
+		s.browserUpload(w, r)
 		return
 	}
-	if target == "browser" {
-		s.browserUpload(w, r)
+	if !s.fileTargetReady(target, id) {
+		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
 		return
 	}
 	if r.ContentLength > desktopclient.BrowserFileLimit {

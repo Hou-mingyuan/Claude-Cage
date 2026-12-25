@@ -37,7 +37,7 @@ import logo from "./logo.png";
 import claudeLogo from "./claude-logo.svg";
 import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, tabName, projectAppearance, projectName } from "./workspace-state.mjs";
 import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
-import { WorkspaceTabs } from "./workspace-tabs";
+import { restoreReorderFocus, WorkspaceTabs } from "./workspace-tabs";
 import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
 import { useSSHNavigation } from "./remote-hosts";
@@ -587,8 +587,7 @@ export function WorkspaceSidebar({
                     const target = orderedProjects[index + (after ? 1 : -1)];
                     if (target && pinnedSet.has(target) === pinned) {
                       moveProject(path, target, after);
-                      const button = event.currentTarget;
-                      requestAnimationFrame(() => button.focus());
+                      restoreReorderFocus(event.currentTarget);
                     }
                   }}
                   onClick={event => {
@@ -661,7 +660,8 @@ export function WorkspaceSidebar({
                         if (row?.historySession) onSessionOpen(row.historySession);
                         else onSelect(id, ...args);
                       }}
-                      onClose={(row, anchor) => row.historySession ? onSessionArchive(row.historySession, anchor) : onClose(row, anchor)}
+                      onClose={onClose}
+                      onArchive={onSessionArchive}
                       onRename={row => row.historySession ? onSessionRename(row.historySession) : onRename(row)}
                       onPin={id => {
                         const row = rows.find(row => row.id === id);
@@ -712,6 +712,7 @@ export function WorkspaceSidebar({
               ready={ready}
               onSelect={onSelect}
               onClose={onClose}
+              onArchive={onSessionArchive}
               onRename={onRename}
               onPin={onPin}
               splitDrag={splitDrag}
