@@ -17,7 +17,7 @@ import { claudeLoginLink, isClaudeLoginLink } from "./terminal-login-link.mjs";
 import { FitAddon } from "@xterm/addon-fit";
 import RFB from "../.generated/novnc/core/rfb.js";
 import { api, writeClipboard, nativeAvailable } from "./api";
-import { runtimeSocketURL } from "./client-context.mjs";
+import { isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { readClipboardContent, transferFiles, hasFiles, imagePayload, prepareClipboardPaste, sendImage } from "./image-transfer";
 import { terminalClipboardText } from "./terminal-clipboard.mjs";
 import { openTerminalStream } from "./terminal-stream.mjs";
@@ -25,9 +25,9 @@ import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { desktopTextInput } from "./desktop-text-input.mjs";
-import { useWindowVisibility } from "./window-visibility";
+import { useDisplayRetention, useWindowVisibility } from "./window-visibility";
 import { DisplaySizeWarning } from "./display-size-warning";
-import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
+import { workbenchHasFocus, followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { PausedSession } from "./paused-session";
@@ -52,18 +52,16 @@ export const RemoteView = forwardRef(function RemoteView(
   const [connection, setConnection] = useState("connecting"),
     [attempt, setAttempt] = useState(0),
     [sizeError, setSizeError] = useState(false);
-  const [warm, setWarm] = useState(false);
-  const retain = retainWhileHidden && windowVisible && connection === "connected";
-  const streamWanted = screenVisible || (retain && warm);
-  useEffect(() => {
-    if (!retain) { setWarm(false); return; }
-    if (screenVisible) { setWarm(true); return; }
-    const timeout = setTimeout(() => setWarm(false), 2000);
-    return () => clearTimeout(timeout);
-  }, [retain, screenVisible]);
+  const retain = useDisplayRetention({
+    desktop, visible, focused, windowVisible, connected: connection === "connected", retainWhileHidden,
+  });
+  const streamWanted = screenVisible || retain;
   useEffect(() => {
     if (!screenVisible || !focused) input.current?.deactivate();
-    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+    if (rfb.current) {
+      rfb.current.viewOnly = !screenVisible;
+      rfb.current.cagePaused = !screenVisible;
+    }
   }, [screenVisible, focused]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
@@ -81,7 +79,7 @@ export const RemoteView = forwardRef(function RemoteView(
       screenVisible && onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
   }));
   useEffect(() => {
-    if (!streamWanted) return;
+    if (!streamWanted) { setConnection("connecting"); return; }
     const container = box.current;
     if (!container) return;
     let disposed = false,
@@ -115,6 +113,7 @@ export const RemoteView = forwardRef(function RemoteView(
           runtimeSocketURL(`${desktopPrefix}/vnc`),
           {
             credentials: { password }, cageBrowserDisplay: !desktop,
+            cagePacedUpdates: desktop && !isRemoteClient(),
             // The Linux browser scrolls its page by the distance of a trackpad
             // gesture. A menu or a second pane declines it and gets wheel steps.
             cageWheelSink: !desktop && pixel_wheel === true
@@ -234,7 +233,7 @@ export const RemoteView = forwardRef(function RemoteView(
             onStatus: (t) => current.current.onStatus(t),
             onFallback: (...args) => current.current.onFallback(...args),
           });
-          if (current.current.visible && !document.activeElement?.closest(".chrome")) client.focus();
+          if (current.current.visible && !workbenchHasFocus()) client.focus();
         });
         client.addEventListener("disconnect", () => {
           desktopChannel?.dispose();
@@ -270,7 +269,7 @@ export const RemoteView = forwardRef(function RemoteView(
   }, [attempt, streamWanted, desktop]);
   useEffect(() => {
     if (focused && screenVisible && connection === "connected") {
-      const t = setTimeout(() => { if (!document.activeElement?.closest(".chrome")) rfb.current?.focus(); }, 80);
+      const t = setTimeout(() => { if (!workbenchHasFocus()) rfb.current?.focus(); }, 80);
       return () => clearTimeout(t);
     }
   }, [focused, screenVisible, connection]);

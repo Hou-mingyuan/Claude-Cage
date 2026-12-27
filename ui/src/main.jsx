@@ -3,7 +3,7 @@ import { useSSHNavigation } from "./remote-hosts";
 import { menuAnchor } from "./anchored-menu.mjs";
 import { TerminalSplitView } from "./terminal-split-view";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
-import { adjacentTerminal, containsPane, resizeTerminalSplit, splitTerminal } from "./terminal-splits.mjs";
+import { adjacentTerminal, closestSplitEdge, containsPane, resizeTerminalSplit, splitTerminal } from "./terminal-splits.mjs";
 import { canPlaceTerminalSplit, terminalLayoutScope } from "./workspace-layout-state.mjs";
 import { savedLayoutTab, useWorkspaceLayout } from "./workspace-layout.js";
 import { isMac, shortcut } from "./platform.mjs";
@@ -67,7 +67,6 @@ import { ProjectRecovery } from "./project-recovery";
 import { DesktopPanes, accountDisplayKey, useAccountDesktops, useRecentDisplays } from "./account-desktops";
 import {
   CLAUDE_DESKTOP_UPDATE_CONFIRM,
-  activeDesktopPaneID,
   accountBrowsers,
   loginDestination,
   claudeDesktopUpdateEventAction,
@@ -101,6 +100,7 @@ import {
   togglePinnedProject,
   readProjectAppearances,
   persistProjectAppearance,
+  localizedTabTitle,
   tabName,
   sameState,
   mergeTabs,
@@ -593,8 +593,7 @@ function App() {
       notify(e.message);
     }
   };
-  const [activeDesktopPane, setActiveDesktopPane] = useState("");
-  const activeDesktopID = activeDesktopPaneID(accountDesktops.panes, activeDesktopPane);
+  const activeDesktopID = accountDesktops.activeID;
   const viewingAccountDesktop = desktopOpen && activeDesktopID !== "default";
   const audioEnabled = workbenchAudioEnabled({
     running,
@@ -769,10 +768,7 @@ function App() {
     if (dragged.kind === "terminal" && target) {
       if (target.dataset.terminalPane === id) return null;
       const pane = target.getBoundingClientRect();
-      const across = (x - pane.left) / pane.width;
-      const down = (y - pane.top) / pane.height;
-      const edges = [["left", across], ["right", 1 - across], ["top", down], ["bottom", 1 - down]];
-      const [side] = edges.reduce((closest, edge) => edge[1] < closest[1] ? edge : closest);
+      const [side] = closestSplitEdge(pane, x, y);
       const horizontal = side === "left" || side === "right";
       const width = horizontal ? pane.width / 2 : pane.width;
       const height = horizontal ? pane.height : pane.height / 2;
@@ -945,6 +941,10 @@ function App() {
       return;
     }
     if (catalog?.default_removed) return;
+    if (isMultiDesktopMode(catalog)) {
+      const entry = catalog.instances.find(item => item.id === "default");
+      if (entry) return accountDesktops.act(entry, "start");
+    }
     accountDesktops.clear();
     setManagementPage("");
     setHome(false);
@@ -1688,11 +1688,11 @@ function App() {
       stream.close();
     };
   }, [status?.ready]);
+  const windowTitle = current && localizedTabTitle(current, tr);
   useEffect(() => {
-    document.title =
-      (current?.title && current.title !== "新标签页"
-        ? current.title + " · "
-        : "") + "Cage";
+    document.title = windowTitle && windowTitle !== "新标签页" ? windowTitle + " · Cage" : "Cage";
+  }, [windowTitle]);
+  useEffect(() => {
     if (current && !current.incognito) rememberActive(active);
   }, [current?.id, current?.url, current?.title, current?.incognito, active, rememberActive]);
   useEffect(() => {
@@ -1908,7 +1908,11 @@ function App() {
           rename
         )
           document.dispatchEvent(new Event("cage-close-modal"));
-        else if (desktopOpen) { if (!sendTabCommand("closeTab")) setDesktopOpen(false); }
+        else if (desktopOpen) {
+          if (sendTabCommand("closeTab")) return;
+          if (accountDesktops.canHide) accountDesktops.hidePane(activeDesktopID);
+          else setDesktopOpen(false);
+        }
         else if (current) await closeTab(current);
       }
       if (command === "quit") {
@@ -1972,6 +1976,8 @@ function App() {
     pluginDesktopOpen,
     hostBrowserOpen,
     viewingAccountDesktop,
+    activeDesktopID,
+    accountDesktops.canHide,
     terminalChoice,
   ]);
   const project = tr(projectName(contentWorkspace, groups, tr("新项目")));
@@ -2565,7 +2571,6 @@ function App() {
               background={!desktopOpen}
               ref={accountDesktopControl}
               defaultControl={remote}
-              onActivePane={setActiveDesktopPane}
               model={accountDesktops}
               ready={Boolean(status.ready)}
               visible={desktopOpen && !settingsOpen && !managementPage}
@@ -2591,7 +2596,7 @@ function App() {
             />}
             {status.environment_update_required && !busy && (
               <div className="environment-update-banner" role="status">
-                <span>{status.environment_update_error || tr("环境组件需要更新。请先保存编辑器中的文件。")}</span>
+                <span>{localizeBackendMessage(status.environment_update_error, tr) || tr("环境组件需要更新。请先保存编辑器中的文件。")}</span>
                 <button onClick={() => openSettings("project")}>{tr("查看并更新")}</button>
               </div>
             )}
@@ -2925,7 +2930,7 @@ function App() {
                       : "")} />
               </span>
               {status.job?.log && (
-                <button title={tr("操作详情")} onClick={() => setDetails(true)}>
+                <button aria-label={tr("操作详情")} onClick={() => setDetails(true)}>
                   <MoreHorizontal size={15} />
                 </button>
               )}

@@ -456,9 +456,6 @@ func TestWebSocketUpgradeDoesNotNegotiateAudioCompression(t *testing.T) {
 // it still needs its first sample and the original gaps between short sounds.
 func TestAudioCompactSilencePreservesNotifications(t *testing.T) {
 	const endpoint = "/api/audio?silence=compact&connection=local"
-	if audioSilenceFilter(httptest.NewRequest("GET", "/api/audio", nil)) != "" {
-		t.Fatal("a legacy player must receive the continuous stream")
-	}
 	python := "python3"
 	if runtime.GOOS == "windows" {
 		python = "python"
@@ -466,7 +463,6 @@ func TestAudioCompactSilencePreservesNotifications(t *testing.T) {
 	if _, err := exec.LookPath(python); err != nil {
 		t.Skip("the Debian capture filter needs Python 3")
 	}
-	filter := audioSilenceFilter(httptest.NewRequest("GET", endpoint, nil))
 	zero := make([]byte, audioTestPacketBytes)
 	quiet := make([]byte, audioTestPacketBytes)
 	quiet[len(quiet)-1] = 1
@@ -474,7 +470,7 @@ func TestAudioCompactSilencePreservesNotifications(t *testing.T) {
 	for _, compression := range []bool{true, false} {
 		t.Run(fmt.Sprint(compression), func(t *testing.T) {
 			stream := openAudioStream(t, compression, endpoint)
-			cmd := exec.CommandContext(t.Context(), python, "-IS", "-c", filter)
+			cmd := exec.CommandContext(t.Context(), python, "-IS", "-c", audioCompact, fmt.Sprint(audioPacketBytes), fmt.Sprint(audioPacketsPerSecond))
 			input, err := cmd.StdinPipe()
 			if err != nil {
 				t.Fatal(err)

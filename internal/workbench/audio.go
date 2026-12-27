@@ -3,6 +3,7 @@ package workbench
 import (
 	"compress/flate"
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,34 +13,34 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const audioCaptureCommand = "exec /usr/bin/parec --server=unix:/run/audio-output/native --record --raw --format=s16le --rate=48000 --channels=2 --device=null.monitor --latency-msec=20"
+//go:embed audio_compact.py
+var audioCompact string
 
 const (
+	audioServer = "--server=unix:/run/audio-output/native"
+	audioSource = audioServer + " --device=null.monitor"
+
 	audioPacketsPerSecond = 50
 	audioPacketBytes      = 48000 * 2 * 2 / audioPacketsPerSecond // 20 ms of s16le stereo.
 )
 
-// Only the idle-aware player opts in. Keep the monitor open so a short
-// notification never has to wait for capture to restart. Compact before SSH
-// so neither the SSH client nor the desktop wakes for every silent packet.
-func audioSilenceFilter(r *http.Request) string {
+// Only idle-aware players can accept gaps between silent packets. The
+// monitor ships with the suspend-capable audio service. Older installations
+// keep the parec pipeline until the next component update.
+func audioCaptureCommand(r *http.Request) string {
+	const capture = "exec /usr/bin/parec " + audioSource + " --record --raw --format=s16le --rate=48000 --channels=2 --latency-msec=20"
 	if r.URL.Query().Get("silence") != "compact" {
-		return ""
+		return capture
 	}
-	return fmt.Sprintf(`import sys
-size, rate = %d, %d
-zero = bytes(size)
-quiet = 0
-while data := sys.stdin.buffer.read(size):
-    if data == zero:
-        quiet += 1
-        if quiet > rate and (quiet - 1) %% rate:
-            continue
-    else:
-        quiet = 0
-    sys.stdout.buffer.write(data)
-    sys.stdout.buffer.flush()
-`, audioPacketBytes, audioPacketsPerSecond)
+	const monitor = "/usr/local/libexec/audio-monitor"
+	// A running service may still have the old configuration after a
+	// component update. Check it once when connecting, without interrupting it.
+	return fmt.Sprintf(`compact() { exec /usr/bin/python3 -IS -c %s %d %d "$@"; }
+if [ -r %[4]s ] && /usr/bin/pactl %[5]s list short modules | grep -qw module-suspend-on-idle; then
+    compact %[4]s %[6]s
+else
+    %[7]s | compact
+fi`, shellescape.Quote(audioCompact), audioPacketBytes, audioPacketsPerSecond, monitor, audioServer, audioSource, capture)
 }
 
 var audioFormat = struct {
@@ -73,11 +74,7 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	defer func() { s.mu.Lock(); s.audioClients--; s.mu.Unlock() }()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	capture := audioCaptureCommand
-	if filter := audioSilenceFilter(r); filter != "" {
-		capture += " | exec /usr/bin/python3 -IS -c " + shellescape.Quote(filter)
-	}
-	command, renderErr := s.linuxTemplate(capture)
+	command, renderErr := s.linuxTemplate(audioCaptureCommand(r))
 	if renderErr != nil {
 		http.Error(w, "音频创建配置无效", http.StatusConflict)
 		return
