@@ -880,10 +880,14 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 		account = list.find(list.RestoredDefault.AccountID)
 	}
 	if account == nil {
-		return "sudo rm -f -- " + override + " " + marker + "\n", nil
+		config := "[Service]\nEnvironment=CAGE_DESKTOP_OBSERVE_ACCOUNT=1\n"
+		return "sudo rm -f -- " + marker + "\nsudo install -d -m 0755 " + directory + "\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
 	}
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
+	if account.Email == "" || account.DesktopStatus != "ready" || account.Rebind != nil {
+		config += "Environment=CAGE_DESKTOP_OBSERVE_ACCOUNT=1\n"
+	}
 	subject := claudeIdentityHash(account.Email, account.Organization)
 	scope := account.ID + " " + mode + " " + account.guestID() + " " + subject
 	// Email login can start entirely inside Desktop. Its browser may have

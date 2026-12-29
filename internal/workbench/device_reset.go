@@ -640,7 +640,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	}
 	beforeSummary := buildDeviceSummary(oldProfile, oldIdentity, runtimeKind, beforeHostname, beforeMidPrefix)
 
-	nextIdentity, err := guestidentity.New()
+	nextIdentity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return fmt.Errorf("生成新机器身份失败：%w", err)
 	}
@@ -1122,7 +1122,7 @@ func (s *Server) executeContainerRebuild(ctx context.Context, env rebuildContain
 		return rollback(err)
 	}
 
-	nextIdentity, err := guestidentity.New()
+	nextIdentity, err := guestidentity.NewForOS("linux")
 	if err != nil {
 		return rollback(err)
 	}

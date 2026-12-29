@@ -7,6 +7,7 @@ code=$2
 scope=$3
 profile=${4:-legacy}
 action=${5:-start}
+observe=${6:-0}
 if [[ $id == default && $action == restore-default ]]; then
   # Archive only the original Electron profile. Account-specific Desktop
   # homes, Claude Code data and the user's keyrings are separate.
@@ -145,6 +146,9 @@ sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
+if [[ $observe == 1 ]]; then
+  props+=("--property=Environment=CAGE_DESKTOP_OBSERVE_ACCOUNT=1")
+fi
 program=$(mktemp "$base/session.XXXXXX")
 cat >"$program" <<'SESSION'
 set -euo pipefail
@@ -190,7 +194,7 @@ export HOME="$base/home" XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY"
 unset RUNTIME_DIRECTORY INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID
 rm -f "$XDG_RUNTIME_DIR/stopping"
 export PATH=/usr/bin:/bin XDG_CURRENT_DESKTOP=Openbox
-mkdir -p "$HOME" "$base/data" "$HOME/.local/share/applications" "$HOME/.config"
+mkdir -p "$HOME" "$HOME/.local/share/applications" "$HOME/.config"
 # A standalone Firefox has no Electron instance in its private /tmp.
 # Its callback must run in the session that opened the login page.
 python3 - "$base" "$action" <<'MIME_ENTRIES'
@@ -217,7 +221,7 @@ if 'MIME Cache' not in cache:
     cache.add_section('MIME Cache')
 for name,mimes,line in [
  ('com.anthropic.Claude',['claude'], '/usr/local/libexec/desktop-files --desktop-callback %u' if sys.argv[2] == 'browser'
-     else '/usr/bin/claude-desktop '+arg('--user-data-dir='+str(base/'data'))+' %u'),
+     else '/usr/bin/claude-desktop %u'),
  ('web',['http','https'],'/usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py %u')]:
     (apps/(name+'.desktop')).write_text('[Desktop Entry]\nType=Application\nName='+name+'\nExec='+line+'\nMimeType='+''.join('x-scheme-handler/'+m+';' for m in mimes)+'\n')
     for mime in mimes:
@@ -415,8 +419,22 @@ else
   if [[ -s "$base/authorization.json" ]]; then
     import_runtime=(/usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base")
   fi
+  # Migrate legacy --user-data-dir profile into the standard $HOME/.config/Claude
+  # path so Desktop never sees a non-default userData directory trigger (d28).
+  if [[ -d "$base/data" && ! -e "$HOME/.config/Claude" ]]; then
+    mkdir -p "$HOME/.config"
+    mv "$base/data" "$HOME/.config/Claude"
+  fi
+  gpu_args=()
+  if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then
+    gpu_args=(--use-gl=angle --use-angle=gl --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist)
+  fi
   # Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
-  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  if [[ "${CAGE_DESKTOP_OBSERVE_ACCOUNT:-0}" == "1" || -f "$XDG_RUNTIME_DIR/observe-account" ]] || ! find "$HOME/.local/state/desktop-identities" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | grep -q .; then
+    DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop ${gpu_args[@]+"${gpu_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  else
+    ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop ${gpu_args[@]+"${gpu_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  fi
   app=$!
   if [[ ${#import_runtime[@]} -gt 0 ]]; then
     # The temporary import window must not make the normal app look ready.

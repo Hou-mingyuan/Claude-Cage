@@ -195,6 +195,16 @@ Description=Browser web viewer listener
 [Socket]
 ListenStream=127.0.0.1:16080
 UNIT
+sudo tee /etc/ssh/sshd_config.d/60-workbench-streamlocal.conf >/dev/null <<'SSH_STREAMLOCAL'
+StreamLocalBindUnlink yes
+StreamLocalBindMask 0177
+SSH_STREAMLOCAL
+sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd 2>/dev/null || true
+if ! command -v upower >/dev/null; then
+  cage_apt_get update
+  cage_apt_get install -y --no-install-recommends upower || true
+fi
+sudo systemctl enable --now upower.service 2>/dev/null || true
 sudo systemctl daemon-reload
 
 if ! grep -q 'WORKBENCH_TERMINAL_PROMPT' /home/cage/.bashrc; then

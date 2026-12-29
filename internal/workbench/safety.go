@@ -87,6 +87,8 @@ type guestObservation struct {
 	DoTConnected           *bool               `json:"dot_connected,omitempty"`
 	Resolvers              resolverObservation `json:"resolvers,omitempty"`
 	IPv6GlobalAddresses    *int                `json:"ipv6_global_addresses,omitempty"`
+	ProxyEnvPresent        []string            `json:"proxy_env_present,omitempty"`
+	ForbiddenProxyPorts    []int               `json:"forbidden_proxy_ports,omitempty"`
 }
 type resolverObservation struct {
 	Count    *int  `json:"count"`
@@ -1329,8 +1331,21 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 			}
 			set("filesystem_boundary", cage.CheckFailed, evidence, remedy)
 		}
-		if after.PolicyVerified && networkLayout && after.Configuration == cfg.Fingerprint() && !boundary.PublicConnected && after.Counters.TCPDenied > state.Counters.TCPDenied {
-			set("egress_policy", cage.CheckPassed, "运行中策略检查符合预期；未配置额外网卡；检查期间的公网 TCP 请求被 环境外网络层拒绝", "")
+		if !containerenv.Configured(s.profile) && (len(boundary.ProxyEnvPresent) > 0 || len(boundary.ForbiddenProxyPorts) > 0) {
+			var parts []string
+			if len(boundary.ProxyEnvPresent) > 0 {
+				parts = append(parts, "代理环境变量："+strings.Join(boundary.ProxyEnvPresent, ", "))
+			}
+			if len(boundary.ForbiddenProxyPorts) > 0 {
+				ports := make([]string, len(boundary.ForbiddenProxyPorts))
+				for i, port := range boundary.ForbiddenProxyPorts {
+					ports[i] = strconv.Itoa(port)
+				}
+				parts = append(parts, "代理监听端口："+strings.Join(ports, ", "))
+			}
+			set("egress_policy", cage.CheckFailed, "客机内检测到禁止的代理痕迹（"+strings.Join(parts, "；")+"）", "停止环境并重新启动；禁止在客机内设置代理环境变量或监听代理端口")
+		} else if after.PolicyVerified && networkLayout && after.Configuration == cfg.Fingerprint() && !boundary.PublicConnected && after.Counters.TCPDenied > state.Counters.TCPDenied {
+			set("egress_policy", cage.CheckPassed, "运行中策略检查符合预期；未配置额外网卡；检查期间的公网 TCP 请求被 环境外网络层拒绝；客机内未检出代理环境变量或代理监听端口", "")
 		}
 		hostReach, hostReachConfirmed := hostReachIssue(boundary, boundaryInput["proxy_port"] != nil)
 		if hostReach == "" && !boundary.ManagementConnected && after.Counters.PrivateDenied > state.Counters.PrivateDenied && s.managementRequiresSession(ctx) {

@@ -438,6 +438,12 @@ printf 'Cage tool packages are ready; applying browser and editor components.\n'
 
 func (c Config) EnvironmentScript() string {
 	env := fmt.Sprintf("CAGE_TZ=%s\nCAGE_LOCALE=%s\nexport BROWSER_LANG=%s\n", shellescape.Quote(c.Timezone), shellescape.Quote(c.Locale), shellescape.Quote(c.BrowserLanguage))
+	if c.DisableCLITelemetry {
+		env += "CAGE_DISABLE_CLI_TELEMETRY=1\n"
+	}
+	if c.GuestProfile != nil && c.GuestProfile.DisplayWidth > 0 && c.GuestProfile.DisplayHeight > 0 {
+		env += fmt.Sprintf("CAGE_DISPLAY_GEOMETRY=%dx%d\n", c.GuestProfile.DisplayWidth, c.GuestProfile.DisplayHeight)
+	}
 	if theme := os.Getenv(GuestThemeEnv); theme == "light" || theme == "dark" {
 		env += fmt.Sprintf("GUEST_THEME=%s\n", shellescape.Quote(theme))
 	}

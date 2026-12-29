@@ -4159,5 +4159,6 @@
   "无法保存远程主机配置": "No se pudo guardar la configuración de hosts remotos",
   "远程主机配置未能保存，现有文件保持不变": "No se guardó la configuración de hosts remotos; el archivo no ha cambiado",
   "远程主机配置已不存在": "La configuración del host remoto ya no existe",
-  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo"
+  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo",
+  "宿主 GPU 加速（自动探测 VirGL / Venus）": "Aceleración de GPU del host (detección automática de VirGL / Venus)"
 }

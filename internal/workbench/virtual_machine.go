@@ -16,7 +16,18 @@ import (
 
 func workloadChildEnv() []string { return vm.ChildEnv() }
 func workloadEnv() []string      { return vm.Environ() }
-func checkVirGLHost() error      { return vm.CheckVirGLHost() }
+func checkVirGLHost() error { return vm.CheckVirGLHost() }
+
+func detectHostGPU(ctx context.Context) hostGPUStatus {
+	cap := vm.DetectHostGPU(ctx)
+	return hostGPUStatus{
+		Supported:       cap.Supported,
+		Backend:         cap.Backend,
+		Display:         cap.Display,
+		VulkanSupported: cap.VulkanSupported,
+		Reason:          cap.Reason,
+	}
+}
 
 // withEnvironmentLima runs fn with the Lima home and state directory that
 // cmd/cage uses for this profile. With moved storage (the packaged Windows

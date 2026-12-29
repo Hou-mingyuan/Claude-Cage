@@ -87,6 +87,28 @@ def config_directory(base):
     return Path.home() / ".claude" if base.name == DEFAULT else base / "config"
 
 
+_CLI_TELEMETRY_KEYS = (
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+)
+
+
+def _apply_cli_telemetry_env(env):
+    if os.name == "nt":
+        return env
+    cfg = Path("/etc/workbench/cli-telemetry.env")
+    try:
+        lines = cfg.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return env
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key in _CLI_TELEMETRY_KEYS:
+            env.setdefault(key, value)
+    return env
+
+
 def cli_environment(base):
     env = os.environ.copy()
     # Executing the real binary must never recurse into the terminal's claude shim.
@@ -103,13 +125,13 @@ def cli_environment(base):
         inherited = env.get("CLAUDE_CONFIG_DIR")
         if inherited and Path(inherited).resolve() == (Path.home() / ".claude").resolve():
             del env["CLAUDE_CONFIG_DIR"]
-        return _runtime["environment"](env)
+        return _runtime["environment"](_apply_cli_telemetry_env(env))
     env["CLAUDE_CONFIG_DIR"] = str(config_directory(base))
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                  "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                  "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_GATEWAY"):
         env.pop(name, None)
-    return _runtime["environment"](env)
+    return _runtime["environment"](_apply_cli_telemetry_env(env))
 
 
 def identity(binary, env, cwd, settings=(), timeout=10, pass_fds=()):

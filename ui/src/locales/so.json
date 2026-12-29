@@ -4159,5 +4159,6 @@
   "无法保存远程主机配置": "Lama kaydin karo habaynta host-yada fog",
   "远程主机配置未能保存，现有文件保持不变": "Habaynta host-yada fog lama kaydin; faylka hadda waa sidiisii",
   "远程主机配置已不存在": "Habaynta host-ka fog ma jirto mar dambe",
-  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog"
+  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog",
+  "宿主 GPU 加速（自动探测 VirGL / Venus）": "Dardargelinta GPU ee martigeliyaha (VirGL / Venus otomaatig ah)"
 }

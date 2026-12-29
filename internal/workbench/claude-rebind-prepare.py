@@ -80,7 +80,19 @@ def browser(base):
 
 def desktop(profile):
     chromium(profile)
-    forget_fields(profile / "config.json", {"oauth", "auth", "sessionkey", "accesstoken", "refreshtoken"})
+    for name in ("sentry", "Crashpad", "logs", "Cache", "Code Cache", "GPUCache",
+                 "DawnGraphiteCache", "DawnWebGPUCache", "Shared Dictionary",
+                 "Blob_Storage", "Local State", "Network/Network Persistent State",
+                 "Network/TransportSecurity"):
+        remove(profile / name)
+    for pattern in ("umber-finch*", "fcache*", "ant-did*", "Network/Trust Tokens*"):
+        if profile.is_dir():
+            for match in profile.glob(pattern):
+                remove(match)
+    forget_fields(profile / "config.json", {
+        "oauth", "auth", "sessionkey", "accesstoken", "refreshtoken",
+        "deviceid", "anonymousid", "userid", "machineid",
+    })
 
 
 def main(guest, browser_id, *desktops):
@@ -104,7 +116,7 @@ def main(guest, browser_id, *desktops):
             desktop(folder / "data")
             desktop(folder / "home/.config/Claude")
             remove(folder / "authorization.json")
-    forget_fields(config / ".claude.json", {"oauthaccount", "primaryapikey"})
+    forget_fields(config / ".claude.json", {"oauthaccount", "primaryapikey", "userid", "anonymousid", "firststarttime", "numstartups"})
     remove(config / ".credentials.json")
     remove(base / "quota.json")
 

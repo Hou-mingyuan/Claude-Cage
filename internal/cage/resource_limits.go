@@ -21,7 +21,7 @@ type ResourceAllocation struct {
 }
 
 const (
-	DefaultDiskGiB          = 24
+	DefaultDiskGiB          = 128
 	MinDiskGiB              = 16
 	MaxDiskCapGiB           = 512
 	DiskShrinkHeadroomBytes = 4 << 30

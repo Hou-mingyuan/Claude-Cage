@@ -394,6 +394,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/proxy/delay", s.proxyDelay)
 	mux.HandleFunc("GET /api/proxy/connections", s.proxyConnections)
 	mux.HandleFunc("GET /api/proxy/logs", s.proxyLogs)
+	mux.HandleFunc("GET /api/network/dns-observations", s.dnsObservations)
 	mux.HandleFunc("POST /api/proxy/{action}", s.proxyMutation)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)
@@ -670,6 +671,8 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.BrowserHomeURL = browserHomeURL(s.preferences)
 	input.InstallTLS12Compat = s.preferences.InstallTLS12Compat
 	input.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
+	input.BlockThirdPartyTelemetry = s.preferences.BlockThirdPartyTelemetry
+	input.DisableCLITelemetry = s.preferences.DisableCLITelemetry
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback
 	input.LocationIP2LocationFallback = s.preferences.LocationIP2LocationFallback
 	input.AutoDismissHostTerminals = s.preferences.AutoDismissHostTerminals
@@ -837,6 +840,8 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	// saved with it do. Without it a restored switch is written back while
 	// the environment keeps running with the other setting.
 	v.Config.TLSClientHelloSplit = v.Preferences.TLSClientHelloSplit
+	v.Config.BlockThirdPartyTelemetry = v.Preferences.BlockThirdPartyTelemetry
+	v.Config.DisableCLITelemetry = v.Preferences.DisableCLITelemetry
 	s.launchRequest(w, r, "restore", func() error {
 		if err := s.apply(v, false); err != nil {
 			return err

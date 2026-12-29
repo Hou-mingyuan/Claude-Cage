@@ -153,9 +153,12 @@ def target_paths(work_home: Path, browser_home: Path):
         "claude_desktop": [
             (work_home, work_home / ".config" / "Claude"),
             (work_home, work_home / ".cache" / "Claude"),
+            (work_home, work_home / ".cache" / "mesa_shader_cache"),
+            (work_home, work_home / ".cache" / "mesa_shader_cache_db"),
             (work_home, work_home / ".local" / "share" / "Claude"),
             (work_home, work_home / ".local" / "share" / "desktop-profiles"),
             (work_home, work_home / ".local" / "share" / "keyrings"),
+            (work_home, work_home / ".local" / "state" / "desktop-identities"),
         ],
         "editor_state": [
             (work_home, work_home / ".local" / "share" / "code-server"),
@@ -220,7 +223,7 @@ class DeviceResetter:
             entries = sorted(self.recovery_root.iterdir(), key=lambda p: p.name, reverse=True)
         except OSError:
             return batches
-        for entry in entries:
+        for entry in sorted(entries, key=lambda e: len(Path(e["original"]).parts)):
             if not BATCH_RE.match(entry.name) or not entry.is_dir():
                 continue
             manifest_path = entry / "manifest.json"
@@ -548,7 +551,7 @@ class DeviceResetter:
         had_partial = False
         self.stop_guest_services()
 
-        for entry in entries:
+        for entry in sorted(entries, key=lambda e: len(Path(e["original"]).parts)):
             orig = Path(entry["original"])
             root = self.browser_home if entry.get("root") == "browser" else self.work_home
             stored = batch_dir / entry["stored"]

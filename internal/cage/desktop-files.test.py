@@ -69,7 +69,7 @@ class FileBrokerTests(unittest.TestCase):
             return shlex.split(line)
 
         instance = "a" * 24
-        self.assertEqual(command("b" * 24, "start"), ["/usr/bin/claude-desktop", "--user-data-dir=" + str(root / ("b" * 24) / "data"), "%u"])
+        self.assertEqual(command("b" * 24, "start"), ["/usr/bin/claude-desktop", "%u"])
         args = command(instance, "browser")
         self.assertNotIn("/usr/bin/claude-desktop", args)
         self.assertEqual(args[-1], "%u")

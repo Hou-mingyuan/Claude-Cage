@@ -130,7 +130,7 @@ func New(o Options) (*Profile, error) {
 		return nil, err
 	}
 	if o.Hostname == "" {
-		i, e := guestidentity.New()
+		i, e := guestidentity.NewForOS("linux")
 		if e != nil {
 			return nil, e
 		}
@@ -156,7 +156,11 @@ func New(o Options) (*Profile, error) {
 		return nil, err
 	}
 	if o.DisplayWidth == 0 {
-		sizes := [][2]int{{1920, 1080}, {1920, 1200}, {2560, 1440}, {2560, 1600}, {2880, 1800}, {3840, 2160}}
+		sizes := [][2]int{
+			{1366, 768}, {1440, 900}, {1536, 864}, {1600, 900},
+			{1920, 1080}, {1920, 1200}, {2256, 1504}, {2560, 1440},
+			{2560, 1600}, {2880, 1800}, {3072, 1920}, {3840, 2160},
+		}
 		var fitting [][2]int
 		for _, size := range sizes {
 			if size[0] >= o.BrowserWidth && size[1] >= o.BrowserHeight {
@@ -171,7 +175,10 @@ func New(o Options) (*Profile, error) {
 		o.DisplayWidth, o.DisplayHeight = sizes[i][0], sizes[i][1]
 	}
 	if o.BrowserWidth == 0 {
-		sizes := [][2]int{{1024, 768}, {1280, 720}, {1280, 800}, {1366, 768}, {1440, 900}, {1600, 900}}
+		sizes := [][2]int{
+			{1024, 768}, {1200, 800}, {1280, 720}, {1280, 800}, {1360, 768},
+			{1366, 768}, {1440, 860}, {1440, 900}, {1536, 864}, {1600, 900},
+		}
 		var sizesFit [][2]int
 		for _, s := range sizes {
 			if s[0] <= o.DisplayWidth && s[1] <= o.DisplayHeight {

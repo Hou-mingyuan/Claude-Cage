@@ -149,6 +149,8 @@ func (s *Server) copyCloneProxy(stage string) error {
 	s.mu.Lock()
 	prefs.EgressInterface = s.preferences.EgressInterface
 	prefs.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
+	prefs.BlockThirdPartyTelemetry = s.preferences.BlockThirdPartyTelemetry
+	prefs.DisableCLITelemetry = s.preferences.DisableCLITelemetry
 	prefs.InstallTLS12Compat = s.preferences.InstallTLS12Compat
 	s.mu.Unlock()
 	if err := writePrivate(filepath.Join(stage, "workbench.json"), prefs); err != nil {

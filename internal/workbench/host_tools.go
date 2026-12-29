@@ -22,10 +22,11 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
-// hostToolsPort is where the environment reaches the tools, on its own
-// loopback. It and the token stay the same across restarts so the entry in
-// Claude's configuration is written once and then left alone: Claude rewrites
-// that file itself, and a second writer would race with it.
+// hostToolsSocketRel is the Unix domain socket path inside the guest user's
+// home directory used to reach host tools without opening any guest TCP port.
+const hostToolsSocketRel = ".config/mcp-relay/tools.sock"
+
+// hostToolsPort is kept only for cleaning up stale legacy TCP forwards.
 const hostToolsPort = 18962
 
 //go:embed host_tools_config.py
@@ -226,7 +227,8 @@ func (s *Server) loadHostPlugins(serving bool, pages *hostTools) (*hostTools, *d
 	opts := hostbridge.LoadOptions{
 		Taken: hostbridge.CommandTools(true, true), TakenPrompts: []string{desktopclient.HostCommandsPlugin}, Off: off, Version: version.Version,
 		ProjectDir: s.hostActiveProjectDir(), CheckProject: s.checkCLIHostProject,
-		Approve: approvals.ApproveTool, Env: s.hostPluginEnv(control),
+		ProtectedDirs: s.hostProtectedDirs,
+		Approve:       approvals.ApproveTool, Env: s.hostPluginEnv(control),
 		Include: localPageServer,
 	}
 	if pages != nil {
@@ -338,9 +340,13 @@ func (s *Server) startHostTools(serving bool, pages *hostTools) error {
 	}
 	tools.bridge = bridge
 	s.reattachClientPluginBridge(bridge)
-	forward := fmt.Sprintf("127.0.0.1:%d:%s", hostToolsPort, bridge.Addr())
+	guestSocket, err := s.linuxTemplate("/home/cage/" + hostToolsSocketRel)
+	if err != nil {
+		guestSocket = "/home/cage/" + hostToolsSocketRel
+	}
+	forward := fmt.Sprintf("%s:%s", guestSocket, bridge.Addr())
 	args := []string{"-o", "ExitOnForwardFailure=yes", "-N", "-T", "-R", forward}
-	if err := s.prepareHostToolsForward(ctx); err != nil {
+	if err := s.prepareHostToolsForward(ctx, guestSocket); err != nil {
 		close(tools.done)
 		tools.close()
 		return fmt.Errorf("prepare host tools forward: %w", err)
@@ -380,19 +386,19 @@ func (s *Server) startHostTools(serving bool, pages *hostTools) error {
 	return nil
 }
 
-// hostToolsReleaseScript ends the SSH session in the environment that still
-// holds the port for a forward whose other end is gone, as after this
-// application was stopped abruptly. Anything else on the port is left alone.
-// Only root can see which process holds another session's socket.
+// hostToolsReleaseScript ends any stale SSH session holding the legacy TCP
+// port and prepares the private Unix domain socket directory inside the guest.
 const hostToolsReleaseScript = `pid=$(sudo -n ss -H -ltnp 'sport = :%d' 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n 1)
 case "$(cat "/proc/$pid/comm" 2>/dev/null)" in sshd*) kill "$pid" || : ;; esac
+mkdir -p "$(dirname %s)" && chmod 700 "$(dirname %s)" && rm -f %s
 `
 
-func (s *Server) prepareHostToolsForward(ctx context.Context) error {
+func (s *Server) prepareHostToolsForward(ctx context.Context, guestSocket string) error {
 	release, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := s.sshCommand(release, "-T", s.sshTarget(), "--", "exec /bin/sh")
-	script := fmt.Sprintf(hostToolsReleaseScript, hostToolsPort)
+	quoted := shellQuote(guestSocket)
+	script := fmt.Sprintf(hostToolsReleaseScript, hostToolsPort, quoted, quoted, quoted)
 	cmd.Stdin = strings.NewReader(script)
 	return cmd.Run()
 }
@@ -772,10 +778,10 @@ func (s *Server) hostToolsToken() (string, error) {
 }
 
 // hostToolsEntry is the server entry written into Claude's configuration.
+// It uses a Unix domain socket so no TCP port listens inside the guest.
 func hostToolsEntry(token string) map[string]any {
 	return map[string]any{
-		"type":    "http",
-		"url":     fmt.Sprintf("http://127.0.0.1:%d/", hostToolsPort),
+		"socket":  "$HOME/" + hostToolsSocketRel,
 		"headers": map[string]string{"Authorization": "Bearer " + token},
 	}
 }

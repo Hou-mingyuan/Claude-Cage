@@ -40,10 +40,10 @@ func TestManualHeadroomDoesNotChangeAutomaticSizing(t *testing.T) {
 	}
 	setHostMemory(t)
 	for _, tc := range []struct{ ram, cores, manualRAM, manualCPU, autoRAM, autoCPU int }{
-		{36, 14, 27, 10, 8, 7},
+		{36, 14, 27, 10, 8, 6},
 		{24, 12, 18, 9, 8, 6},
-		{15, 7, 11, 5, 7, 3},
-		{12, 6, 8, 4, 6, 3},
+		{15, 7, 11, 5, 7, 2},
+		{12, 6, 8, 4, 6, 2},
 		{8, 4, 4, 2, 4, 2},
 		{4, 2, 2, 1, 2, 1},
 		{2, 1, 2, 1, 2, 1},
@@ -83,6 +83,20 @@ func TestManualLimitsRespectExplicitHostShare(t *testing.T) {
 		a.MemoryGiB++
 		if _, _, err := a.Limits(HostMemory{}); err == nil {
 			t.Fatalf("share %q: allowed %d GiB", tc.share, a.MemoryGiB)
+		}
+	}
+}
+
+func TestAutomaticCPUSnapsToPhysicalTiers(t *testing.T) {
+	cases := []struct {
+		in, want int
+	}{
+		{1, 1}, {2, 2}, {3, 2}, {5, 4}, {7, 6}, {10, 8},
+		{14, 12}, {20, 16}, {28, 24}, {32, 32}, {48, 48}, {96, 96},
+	}
+	for _, tc := range cases {
+		if got := snapPhysicalCPUs(tc.in); got != tc.want {
+			t.Errorf("snapPhysicalCPUs(%d) = %d, want %d", tc.in, got, tc.want)
 		}
 	}
 }

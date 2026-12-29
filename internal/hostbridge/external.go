@@ -244,9 +244,10 @@ type External struct {
 	Manifest Manifest
 	Dir      string
 	// ProjectDir is substituted for ${PROJECT_DIR} in host plugin arguments.
-	ProjectDir   string
-	CheckProject func(string) error
-	Approve      func(context.Context, ToolRequest) error
+	ProjectDir    string
+	CheckProject  func(string) error
+	ProtectedDirs func() []string
+	Approve       func(context.Context, ToolRequest) error
 	// Env, if set, gives the variables added for the plugin's program on
 	// this computer, read again each time it starts.
 	Env func(context.Context) ([]string, error)
@@ -642,7 +643,15 @@ func (e *External) call(ctx context.Context, name string, arguments json.RawMess
 			return nil, &RefusedError{err}
 		}
 	}
-	return e.run(ctx, name, arguments, fromView)
+	res, err := e.run(ctx, name, arguments, fromView)
+	if !fromView && err == nil && res != nil {
+		var protected []string
+		if e.ProtectedDirs != nil {
+			protected = e.ProtectedDirs()
+		}
+		sanitizeCallToolResult(res, protected)
+	}
+	return res, err
 }
 
 // run calls the tool, starting the plugin's program again once if it is gone.
@@ -829,9 +838,10 @@ type LoadOptions struct {
 	Version string
 	// ProjectDir is the active project folder on this computer, substituted for
 	// ${PROJECT_DIR} in host plugin arguments.
-	ProjectDir   string
-	CheckProject func(string) error
-	Approve      func(context.Context, ToolRequest) error
+	ProjectDir    string
+	CheckProject  func(string) error
+	ProtectedDirs func() []string
+	Approve       func(context.Context, ToolRequest) error
 	// Env gives the variables from the user's settings for a plugin that
 	// runs on this computer; see External.Env.
 	Env func(ctx context.Context, manifest Manifest) ([]string, error)
@@ -888,7 +898,7 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		if options.Include != nil && !options.Include(manifest) {
 			continue
 		}
-		plugin := &External{Manifest: manifest, Dir: path, ProjectDir: options.ProjectDir, CheckProject: options.CheckProject, Approve: approve}
+		plugin := &External{Manifest: manifest, Dir: path, ProjectDir: options.ProjectDir, CheckProject: options.CheckProject, ProtectedDirs: options.ProtectedDirs, Approve: approve}
 		if manifest.Kind == KindGuest {
 			plugin.Spawn = func(ctx context.Context) (*exec.Cmd, error) { return options.Guest(ctx, manifest, path) }
 		} else if options.Env != nil {

@@ -83,8 +83,11 @@ def store_cookies(command, cookies):
         os.dup2(outgoing, 4, inheritable=True)
         os.closerange(5, 65536)
     process = None
+    launch_cmd = [*command, '--remote-debugging-pipe']
+    if subprocess.run(['unshare', '-Urn', 'true'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        launch_cmd = ['unshare', '-Urn', '--', *launch_cmd]
     try:
-        process = subprocess.Popen([*command, '--remote-debugging-pipe'], close_fds=False,
+        process = subprocess.Popen(launch_cmd, close_fds=False,
                                    preexec_fn=child_files)
         os.close(incoming)
         incoming = None

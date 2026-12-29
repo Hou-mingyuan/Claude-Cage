@@ -4159,5 +4159,6 @@
   "无法保存远程主机配置": "Impossible d’enregistrer la configuration des hôtes distants",
   "远程主机配置未能保存，现有文件保持不变": "La configuration des hôtes distants n’a pas été enregistrée ; le fichier reste inchangé",
   "远程主机配置已不存在": "La configuration de l’hôte distant n’existe plus",
-  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés"
+  "最多保存 100 台远程主机": "100 hôtes distants au maximum peuvent être enregistrés",
+  "宿主 GPU 加速（自动探测 VirGL / Venus）": "Accélération GPU de l’hôte (détection auto VirGL / Venus)"
 }

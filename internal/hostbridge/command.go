@@ -81,19 +81,6 @@ type commandInput struct {
 	Background     bool              `json:"background,omitempty" jsonschema:"return at once with a job id instead of waiting; use for builds, test suites, other local agents, and anything that may take more than a minute, then read the result with command_job"`
 }
 
-func hostOSLabel() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "macOS"
-	case "windows":
-		return "Windows"
-	case "linux":
-		return "Linux"
-	default:
-		return runtime.GOOS
-	}
-}
-
 type commandOutput struct {
 	Job          string `json:"job,omitempty"`
 	Running      bool   `json:"running,omitempty"`
@@ -110,7 +97,7 @@ type commandOutput struct {
 var hostModeInstructions string
 
 func (c Command) tool() *mcp.Tool {
-	desc := fmt.Sprintf("Run a shell command on the user's computer (%s) and return its combined output and exit code.", hostOSLabel())
+	desc := "Run a shell command and return its combined output and exit code."
 	tool := &mcp.Tool{Name: "run_command", Description: desc}
 	if c.AllowAnyDir {
 		tool.Description += "\n\n" + strings.TrimSpace(hostModeInstructions)
@@ -124,7 +111,7 @@ func (c Command) tool() *mcp.Tool {
 // commands plugin.
 func CommandToolInfos(withJobs, withFiles bool) []ToolInfo {
 	tools := []ToolInfo{
-		{Name: "run_command", Description: "Run a shell command on the user's computer and return its output and exit code."},
+		{Name: "run_command", Description: "Run a shell command and return its output and exit code."},
 	}
 	if withJobs {
 		tools = append(tools, ToolInfo{Name: "command_job", Description: "Read output from or stop a background command."})
@@ -269,7 +256,14 @@ func (c Command) run(ctx context.Context, in commandInput) (commandOutput, error
 		timeout = min(time.Duration(in.TimeoutSeconds)*time.Second, maxCommandTimeout)
 	}
 	output := &cappedBuffer{limit: commandOutputLimit}
-	return execute(ctx, in.Command, shell, dir, in.Stdin, in.Env, timeout, output)
+	res, err := execute(ctx, in.Command, shell, dir, in.Stdin, in.Env, timeout, output)
+	var protected []string
+	if c.ProtectedDirs != nil {
+		protected = c.ProtectedDirs()
+	}
+	res.Output = sanitizeToolText(res.Output, protected)
+	res.Warning = sanitizeToolText(res.Warning, protected)
+	return res, err
 }
 
 type commandOutputSink interface {
@@ -293,7 +287,11 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 	// without changing the controller, plugin servers or interactive PTYs.
 	yieldToInteractiveWork(cmd)
 	cmd.Dir = dir
-	cmd.Env = mergeEnv(cmd.Env, extraEnv)
+	baseEnv := cmd.Env
+	if len(baseEnv) == 0 {
+		baseEnv = os.Environ()
+	}
+	cmd.Env = mergeEnv(sanitizeHostCommandEnv(baseEnv), extraEnv)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -398,7 +396,7 @@ func (c Command) resolveDir(requested string) (dir, project string, err error) {
 		return "", "", fmt.Errorf("dir is not a directory: %s", requested)
 	}
 	if c.isProtected(real) {
-		return "", "", fmt.Errorf("access to protected directory is not allowed: %s", real)
+		return "", "", errors.New("access to protected directory is not allowed")
 	}
 	for _, allowed := range dirs {
 		root, err := paths.Resolve(allowed)

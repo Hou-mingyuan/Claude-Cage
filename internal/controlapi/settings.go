@@ -52,6 +52,11 @@ type Preferences struct {
 	// automatic selection. Save the picker's selection, which is the
 	// interface name plus a local identity check for tunnels only.
 	EgressInterface string `json:"egress_interface"`
+	// DisableCLITelemetry turns off Claude Code telemetry/error-reporting env vars.
+	DisableCLITelemetry bool `json:"disable_cli_telemetry,omitempty"`
+	// BlockThirdPartyTelemetry returns NXDOMAIN for pure third-party crash/log
+	// collectors (Datadog, Sentry, Segment) at DNS layer without TLS MITM.
+	BlockThirdPartyTelemetry bool `json:"block_third_party_telemetry,omitempty"`
 }
 
 type Settings struct {

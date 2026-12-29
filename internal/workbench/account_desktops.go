@@ -359,9 +359,9 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 		code = "default"
 	}
 	if starting && action != "browser" && validClaudeID(instance) && s.hostToolsServing() {
-		prep := fmt.Sprintf("umask 077\nmkdir -p \"$HOME/.local/share/desktop-profiles/%s/data\"", instance)
+		prep := fmt.Sprintf("umask 077\nbase=\"$HOME/.local/share/desktop-profiles/%s\"\nif [ -d \"$base/data\" ] && [ ! -e \"$base/home/.config/Claude\" ]; then mkdir -p \"$base/home/.config\" && mv \"$base/data\" \"$base/home/.config/Claude\"; fi\nmkdir -p \"$base/home/.config/Claude\"", instance)
 		if code == "default" {
-			prep += fmt.Sprintf(" \"$HOME/.local/share/desktop-profiles/%s/code\"", instance)
+			prep += " \"$base/code\""
 		}
 		if prepErr := s.runDesktopScript("set -euo pipefail\n"+prep+"\n", 15*time.Second); prepErr == nil {
 			s.syncHostToolsConfigNow(parent)
@@ -377,7 +377,11 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	if account.BrowserProfile || action == "start" && validClaudeID(instance) {
 		profile = "persistent"
 	}
-	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action)
+	observe := "0"
+	if action == "start" && (account.ID == "" || account.Email == "" || account.DesktopStatus != "ready" || account.Rebind != nil || account.DesktopInstanceID != instance) {
+		observe = "1"
+	}
+	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action, observe)
 	cmd := s.link().sshProgram(ctx, sshExecutable(), "-oLogLevel=ERROR", false, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()

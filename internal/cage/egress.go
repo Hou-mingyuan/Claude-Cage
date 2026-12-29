@@ -40,8 +40,9 @@ type Egress struct {
 	clientMu         sync.Mutex
 	client           *http.Client
 	public           netguard.Policy
-	connect          proxy.ContextDialer
-	splitClientHello bool
+	connect                  proxy.ContextDialer
+	splitClientHello         bool
+	blockThirdPartyTelemetry bool
 }
 
 // The SOCKS handshake runs on our socket so TCP half-close remains available
@@ -120,10 +121,11 @@ func NewEgress(c Config) (*Egress, error) {
 	}
 	u, _ := url.Parse(c.ProxyURL)
 	e := &Egress{
-		upstream:         u,
-		dnsURLs:          c.DNSEndpoints(),
-		connect:          &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second},
-		splitClientHello: c.TLSClientHelloSplit,
+		upstream:                 u,
+		dnsURLs:                  c.DNSEndpoints(),
+		connect:                  &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second},
+		splitClientHello:         c.TLSClientHelloSplit,
+		blockThirdPartyTelemetry: c.BlockThirdPartyTelemetry,
 	}
 	e.client = &http.Client{
 		Timeout: 20 * time.Second,
@@ -323,6 +325,33 @@ func (e *Egress) ExchangeDNS(ctx context.Context, q *dns.Msg) (*dns.Msg, error) 
 	return r, err
 }
 
+// isFirstPartyAnthropicDomain hard-allowlists first-party Anthropic/Claude domains
+// so optional third-party telemetry blocking can never interfere with core service.
+func isFirstPartyAnthropicDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	for _, domain := range []string{"anthropic.com", "claude.ai", "claude.com"} {
+		if h == domain || strings.HasSuffix(h, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// isThirdPartyTelemetryDomain matches only pure third-party telemetry/crash
+// collectors (Datadog, Sentry, Segment). First-party domains are never matched.
+func isThirdPartyTelemetryDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || isFirstPartyAnthropicDomain(h) {
+		return false
+	}
+	for _, domain := range []string{"datadoghq.com", "datadoghq.eu", "sentry.io", "segment.io"} {
+		if h == domain || strings.HasSuffix(h, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
 // Only an upstream exchange supplies evidence about the DoH transport.
 func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, upstream bool, err error) {
 	for _, question := range q.Question {
@@ -336,6 +365,12 @@ func (e *Egress) resolveDNS(ctx context.Context, q *dns.Msg) (reply *dns.Msg, up
 		}
 		n := strings.ToLower(strings.TrimSuffix(question.Name, "."))
 		if n == "localhost" || strings.HasSuffix(n, ".localhost") || strings.HasSuffix(n, ".internal") || strings.HasSuffix(n, ".local") {
+			r := new(dns.Msg)
+			r.SetRcode(q, dns.RcodeNameError)
+			r.RecursionAvailable = true
+			return r, false, nil
+		}
+		if e.blockThirdPartyTelemetry && isThirdPartyTelemetryDomain(n) {
 			r := new(dns.Msg)
 			r.SetRcode(q, dns.RcodeNameError)
 			r.RecursionAvailable = true

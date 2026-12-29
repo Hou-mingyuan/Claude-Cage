@@ -214,7 +214,9 @@ if __name__ == "__main__":
     runtime = Path("/run/desktop-session/account.json")
     if instance != "default":
         base = root / ".local/share/desktop-profiles" / instance
-        home, profile = base / "home", base / "data"
+        home = base / "home"
+        standard = home / ".config/Claude"
+        profile = standard if standard.is_dir() else base / "data"
         runtime = Path("/run/desktop-" + instance + "/account.json")
     config = root / ".local/share/workbench/claude-accounts" / guest / "config"
     print(transfer(home, profile, config, runtime, old, old_org, new))
